@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Games.FileHashes;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
@@ -66,6 +67,9 @@ public sealed class ArchiveInventory(
         // Read from the directives once, not for each archive.
         var check = HeldArchiveCheck.For(list, fileStore);
         var gate = new PlanProgressGate(progress);
+        // Asked of Nexus Mods once per plan and only if a Nexus archive needs it: the login manager's cached flag can
+        // still be empty minutes after start-up, which planned a Premium account's downloads as browser links.
+        var account = new PlanAccount(loginManager);
 
         var lookups = Enumerable.Range(0, rows.Length).Where(i => list.Archives[i].State is not GameFileSourceState).ToArray();
         var done = 0;
@@ -73,7 +77,7 @@ public sealed class ArchiveInventory(
         foreach (var index in lookups)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            rows[index] = await ClassifyWithModOrganizer(list.Archives[index], program, db, gameFiles, check, cancellationToken);
+            rows[index] = await ClassifyWithModOrganizer(list.Archives[index], program, db, gameFiles, check, account, cancellationToken);
             gate.Report(new PlanProgress(PlanPhase.CheckingLibrary, ++done, lookups.Length));
         }
 
@@ -140,12 +144,12 @@ public sealed class ArchiveInventory(
     /// The Mod Organizer 2 release among the archives is not fetched, whether or not the library holds it: nothing
     /// of it is installed. One the list still takes a mod's or the game's file from is looked up like any other.
     /// </summary>
-    private async Task<ArchivePlanRow> ClassifyWithModOrganizer(ArchiveEntry archive, Mo2ProgramArchives program, IDb db, GameFileSourceLookup gameFiles, HeldArchiveCheck check, CancellationToken cancellationToken)
+    private async Task<ArchivePlanRow> ClassifyWithModOrganizer(ArchiveEntry archive, Mo2ProgramArchives program, IDb db, GameFileSourceLookup gameFiles, HeldArchiveCheck check, PlanAccount account, CancellationToken cancellationToken)
     {
         if (program.NotNeeded.Contains(archive.XxHash64))
             return new ArchivePlanRow(archive, ArchiveState.NotNeeded, null, null, null);
 
-        var row = await Classify(archive, db, gameFiles, check, cancellationToken);
+        var row = await Classify(archive, db, gameFiles, check, account, cancellationToken);
         if (!program.Kept.TryGetValue(archive.XxHash64, out var why)) return row;
 
         // The reason it is still wanted does not replace why it is fetched again.
@@ -160,7 +164,7 @@ public sealed class ArchiveInventory(
         return Mo2Program.Find(list, roots);
     }
 
-    private async Task<ArchivePlanRow> Classify(ArchiveEntry archive, IDb db, GameFileSourceLookup gameFiles, HeldArchiveCheck check, CancellationToken cancellationToken)
+    private async Task<ArchivePlanRow> Classify(ArchiveEntry archive, IDb db, GameFileSourceLookup gameFiles, HeldArchiveCheck check, PlanAccount account, CancellationToken cancellationToken)
     {
         // A game file is never in the library, whatever its hash says.
         if (archive.State is GameFileSourceState gameFile)
@@ -176,8 +180,25 @@ public sealed class ArchiveInventory(
         // What the library holds cannot serve the list, so the archive is fetched as if it were missing.
         // The incomplete copy stays on the row: it still serves every file the list reads from it except the nested
         // archives it lacks, so an install that skips the unfetchable archive can use it.
-        var row = ClassifyBySource(archive);
+        var row = await ClassifyBySource(archive, account, cancellationToken);
         return candidates.Count == 0 ? row : row with { Library = candidates[0], Note = IncompleteCopyNote };
+    }
+
+    /// <summary>
+    /// The account kind for one plan, asked on first use. A failed lookup is not remembered, so it fails the plan
+    /// instead of leaving some rows planned without an answer.
+    /// </summary>
+    private sealed class PlanAccount(ILoginManager loginManager)
+    {
+        private NexusAccountKind? _kind;
+
+        public async ValueTask<NexusAccountKind> Get(CancellationToken cancellationToken)
+        {
+            if (_kind is { } known) return known;
+            var kind = await NexusAccountLookup.Current(loginManager, cancellationToken);
+            _kind = kind;
+            return kind;
+        }
     }
 
     private const string IncompleteCopyNote = "The library holds this archive without the archives inside it that the list copies whole; fetching it again adds them";
@@ -193,7 +214,7 @@ public sealed class ArchiveInventory(
         return copies;
     }
 
-    private ArchivePlanRow ClassifyBySource(ArchiveEntry archive)
+    private async Task<ArchivePlanRow> ClassifyBySource(ArchiveEntry archive, PlanAccount account, CancellationToken cancellationToken)
     {
         if (archive.State is NexusState nexus)
         {
@@ -202,7 +223,7 @@ public sealed class ArchiveInventory(
                 return Row(archive, ArchiveState.Unsupported, $"the list's game '{nexus.GameName}' has no Nexus Mods domain here");
 
             var page = NexusModsUrlBuilder.GetFileDownloadUri(domain.Value, ModId.From((uint)nexus.ModId), FileId.From((uint)nexus.FileId), useNxmLink: true);
-            return loginManager.IsPremium
+            return await account.Get(cancellationToken) == NexusAccountKind.Premium
                 ? new ArchivePlanRow(archive, ArchiveState.Automatic, null, page, null)
                 : new ArchivePlanRow(archive, ArchiveState.Browser, null, page, null);
         }

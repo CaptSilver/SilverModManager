@@ -6,6 +6,7 @@
     <ItemGroup>
         <ProjectReference Include="..\SilverModManager.Sdk\SilverModManager.Sdk.csproj" />
         <ProjectReference Include="..\SilverModManager.Abstractions.Serialization\SilverModManager.Abstractions.Serialization.csproj" />
+        <ProjectReference Include="..\SilverModManager.Abstractions.NexusWebApi\SilverModManager.Abstractions.NexusWebApi.csproj" />
     </ItemGroup>
 
     <ItemGroup>

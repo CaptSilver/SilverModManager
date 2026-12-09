@@ -157,8 +157,32 @@ internal static class Fakes
     {
         var login = Substitute.For<ILoginManager>();
         login.IsPremium.Returns(premium);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(Answer(premium ? UserRole.Premium : UserRole.Free));
         return login;
     }
+
+    /// <summary>An account whose cached flag has not been filled in yet, while Nexus Mods answers with <paramref name="live"/>.</summary>
+    public static ILoginManager LoginWithUnloadedCache(UserRole live)
+    {
+        var login = Substitute.For<ILoginManager>();
+        login.IsPremium.Returns(false);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(Answer(live));
+        return login;
+    }
+
+    /// <summary>An account whose lookup fails, as it does when Nexus Mods cannot be reached.</summary>
+    public static ILoginManager LoginThatCannotAsk(Exception failure)
+    {
+        var login = Substitute.For<ILoginManager>();
+        login.IsPremium.Returns(false);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns<ValueTask<UserInfo?>>(_ => throw failure);
+        return login;
+    }
+
+    private static ValueTask<UserInfo?> Answer(UserRole role) => new(new UserInfo
+    {
+        UserId = UserId.From(1), Name = "tester", UserRole = role, AvatarUrl = null,
+    });
 
     /// <summary>The forum sign-in as the test wants it: a client id the app has, and a token it holds.</summary>
     public static IForumLoginState Forums(bool canSignIn = false, bool signedIn = false)

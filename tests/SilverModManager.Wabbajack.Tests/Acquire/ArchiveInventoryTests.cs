@@ -8,7 +8,9 @@ using SilverModManager.Abstractions.Games.FileHashes;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.Abstractions.NexusModsLibrary;
+using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using NexusMods.Hashing.xxHash3;
 using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
@@ -26,9 +28,9 @@ namespace SilverModManager.Wabbajack.Tests.Acquire;
 
 public class ArchiveInventoryTests(ITestOutputHelper helper) : AcquireTestBase<ArchiveInventoryTests>(helper)
 {
-    private ArchiveInventory Inventory(bool premium = false, IForumLoginState? forums = null) => new(
+    private ArchiveInventory Inventory(bool premium = false, IForumLoginState? forums = null, ILoginManager? login = null) => new(
         ServiceProvider.GetRequiredService<ILibraryArchiveLocator>(),
-        Fakes.Login(premium),
+        login ?? Fakes.Login(premium),
         new FakeMappingCache(),
         Connection,
         FileStore,
@@ -241,6 +243,55 @@ public class ArchiveInventoryTests(ITestOutputHelper helper) : AcquireTestBase<A
         var free = await RowFor(Entry(SkyrimSeFile), premium: false);
         free.State.Should().Be(ArchiveState.Browser);
         free.Page.Should().Be(new Uri("https://www.nexusmods.com/skyrimspecialedition/mods/77?tab=files&file_id=4242&nmm=1"));
+    }
+
+    [Fact]
+    public async Task APremiumAccountIsAutomaticEvenWhileTheCachedPremiumFlagIsStillEmpty()
+    {
+        var loadout = await CreateLoadout();
+        var login = Fakes.LoginWithUnloadedCache(UserRole.Premium);
+
+        var plan = await Inventory(login: login).Build(ListWith(Entry(SkyrimSeFile)), Connection.Db, loadout);
+
+        plan.Rows.Should().ContainSingle().Which.State.Should().Be(ArchiveState.Automatic);
+    }
+
+    [Fact]
+    public async Task AFreeAccountIsBrowserWhenNexusModsSaysSo()
+    {
+        var loadout = await CreateLoadout();
+        var login = Fakes.LoginWithUnloadedCache(UserRole.Free);
+
+        var plan = await Inventory(login: login).Build(ListWith(Entry(SkyrimSeFile)), Connection.Db, loadout);
+
+        plan.Rows.Should().ContainSingle().Which.State.Should().Be(ArchiveState.Browser);
+    }
+
+    [Fact]
+    public async Task APlanFailsWithAPlainRefusalWhenNexusModsDoesNotAnswerTheAccountLookup()
+    {
+        var loadout = await CreateLoadout();
+        var login = Fakes.LoginThatCannotAsk(new HttpRequestException("connection refused"));
+
+        var act = async () => await Inventory(login: login).Build(ListWith(Entry(SkyrimSeFile)), Connection.Db, loadout);
+
+        (await act.Should().ThrowAsync<LoadoutVerbRefusedException>()).Which.Message
+            .Should().Contain("Nexus Mods did not answer").And.Contain("connection refused");
+    }
+
+    [Fact]
+    public async Task TheAccountIsLookedUpOncePerPlanAndOnlyWhenANexusArchiveNeedsIt()
+    {
+        var loadout = await CreateLoadout();
+        var login = Fakes.LoginWithUnloadedCache(UserRole.Premium);
+        var inventory = Inventory(login: login);
+
+        await inventory.Build(ListWith(Entry(SkyrimSeFile), Entry(SkyrimSeFile with { FileId = 4243 }, Xx64.From(0x42))), Connection.Db, loadout);
+        await login.Received(1).GetUserInfoAsync(Arg.Any<CancellationToken>());
+
+        var offline = Fakes.LoginThatCannotAsk(new HttpRequestException("down"));
+        var httpOnly = await Inventory(login: offline).Build(ListWith(Entry(new HttpState(new Uri("https://example.com/a.7z"), []))), Connection.Db, loadout);
+        httpOnly.Rows.Should().ContainSingle().Which.State.Should().Be(ArchiveState.Automatic);
     }
 
     [Fact]

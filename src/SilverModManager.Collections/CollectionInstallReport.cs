@@ -69,22 +69,11 @@ public static class CollectionInstallReport
     }
 
     /// <summary>
-    /// Whether the account may use the download API. Asks Nexus Mods rather than reading the login manager's cached flag,
-    /// which a command-line run has not filled in yet.
+    /// Whether the account may use the download API, asked of Nexus Mods rather than read from the login manager's cached flag.
     /// </summary>
-    /// <exception cref="LoadoutVerbRefusedException">Nexus Mods did not answer. An outage is not read as a free account,
-    /// which would hand a premium user a list of browser links.</exception>
-    public static async Task<bool> IsPremium(ILoginManager loginManager, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await NexusAccount.Current(loginManager, cancellationToken) == NexusAccountKind.Premium;
-        }
-        catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
-        {
-            throw new LoadoutVerbRefusedException($"Nexus Mods did not answer: {e.Message}");
-        }
-    }
+    /// <exception cref="LoadoutVerbRefusedException">Nexus Mods did not answer.</exception>
+    public static async Task<bool> IsPremium(ILoginManager loginManager, CancellationToken cancellationToken) =>
+        await NexusAccountLookup.Current(loginManager, cancellationToken) == NexusAccountKind.Premium;
 
     /// <summary>
     /// Prints the downloads a free account has to start in the browser and returns 2: nothing was installed, and a script
