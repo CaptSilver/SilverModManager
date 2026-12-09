@@ -184,7 +184,8 @@ public class ModlistUpdater(IServiceProvider provider)
             throw new ModlistUpdateRefusedException($"{newFile.Name} has been taken down from the gallery, so it is not updated.");
     }
 
-    private async Task<IReadOnlyList<ArchivePlanRow>> MissingArchives(LoadoutId loadout, WabbajackModlistLibraryFile.ReadOnly newFile, CancellationToken ct)
+    /// <summary>The archives <paramref name="newFile"/> needs that the library lacks, with the state each stands in and the page to fetch it from.</summary>
+    public virtual async Task<IReadOnlyList<ArchivePlanRow>> MissingArchives(LoadoutId loadout, WabbajackModlistLibraryFile.ReadOnly newFile, CancellationToken ct)
     {
         var check = await InstallModlistJob.CheckOnly(
             loadout, newFile, Connection, provider.GetRequiredService<IFileStore>(), provider.GetRequiredService<ArchiveInventory>(),

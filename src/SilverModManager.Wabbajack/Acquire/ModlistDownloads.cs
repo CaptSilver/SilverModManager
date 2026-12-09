@@ -55,7 +55,7 @@ public sealed class ModlistDownloads(
             var plan = (await planner.BuildPlan(modlist.Id, target, null, cancellationToken)).Plan;
             var counts = PlanCounts.Of(plan);
             var run = acquirer.Run(plan, null, CancellationToken.None);
-            _ = Observe(run, modlist.Name);
+            _ = Observe(run, modlist.Name, counts.Automatic);
             return new DownloadStart(modlist, false, counts);
         }
         finally
@@ -148,12 +148,17 @@ public sealed class ModlistDownloads(
         }
     }
 
-    private async Task Observe(Task run, string name)
+    /// <summary>
+    /// Logs how the run ended. A run does not throw for an archive that failed (the row keeps the reason), so the count
+    /// is of the archives it set out to fetch, not of those that arrived.
+    /// </summary>
+    private async Task Observe(Task run, string name, int toFetch)
     {
         try
         {
             await run;
-            logger.LogInformation("The download of '{List}' finished", name);
+            if (toFetch == 0) logger.LogInformation("The download run of '{List}' ended; nothing was downloaded because no archive was left to fetch automatically", name);
+            else logger.LogInformation("The download run of '{List}' ended after setting out to fetch {Count} archives", name, toFetch);
         }
         catch (OperationCanceledException)
         {

@@ -7,6 +7,9 @@ using FluentAssertions;
 using NSubstitute;
 using SilverModManager.Abstractions.Library.Installers;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Verbs;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.NexusWebApi.Types;
 using SilverModManager.App.UI.Controls;
 using SilverModManager.Sdk.Errors;
@@ -296,6 +299,17 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
         public bool ReviewWaitsForCancel { get; init; }
         public string? ReviewReports { get; init; }
         public Exception? ApplyThrows { get; init; }
+        public Exception? DownloadThrows { get; init; }
+        public MissingArchive[] MissingArchives { get; init; } = [];
+        public bool DownloadedWhenCheckedAgain { get; init; }
+        public int PagesOpened { get; private set; }
+        public int MissingHandlesDisposed { get; private set; }
+        /// <summary>How many pages are left to open; null means every archive with a page has one waiting until the flow asks.</summary>
+        public int? PagesLeft { get; set; }
+        /// <summary>How many earlier missing lists were still undisposed each time a new one was read.</summary>
+        public List<int> HandlesLiveAtRead { get; } = [];
+        private int _handlesLive;
+        private int _downloadedChecks;
 
         public string Name { get; init; } = "Big List";
         public string CurrentVersionText => "1.0";
@@ -309,8 +323,22 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
             if (ReviewWaitsForCancel) await Task.Delay(Timeout.Infinite, ct);
             return Review_;
         }
-        public Task<bool> IsDownloaded(CancellationToken ct) { Calls.Add("isDownloaded"); return Task.FromResult(downloaded); }
-        public Task<CollectionUpdateDownload> Download(CancellationToken ct) { Calls.Add("download"); return Task.FromResult(DownloadResult); }
+        public Task<bool> IsDownloaded(CancellationToken ct) { Calls.Add("isDownloaded"); return Task.FromResult(_downloadedChecks++ == 0 ? downloaded : DownloadedWhenCheckedAgain); }
+        public Task<IMissingArchives> Missing(CancellationToken ct) { Calls.Add("missing"); HandlesLiveAtRead.Add(_handlesLive++); return Task.FromResult<IMissingArchives>(new FakeMissing(this)); }
+
+        private sealed class FakeMissing(FakeUpdate owner) : IMissingArchives
+        {
+            public IReadOnlyList<MissingArchive> Archives => owner.MissingArchives;
+            public bool HasPagesToOpen => owner.PagesLeft is { } left ? left > 0 : Archives.Any(static archive => archive.CanOpenPage);
+            public Task<int> OpenPages(CancellationToken ct)
+            {
+                owner.Calls.Add("openPages");
+                if (owner.PagesLeft is { } left) owner.PagesLeft = Math.Max(0, left - 1);
+                return Task.FromResult(++owner.PagesOpened);
+            }
+            public void Dispose() { owner.MissingHandlesDisposed++; owner._handlesLive--; }
+        }
+        public Task<CollectionUpdateDownload> Download(CancellationToken ct) { Calls.Add("download"); return DownloadThrows is null ? Task.FromResult(DownloadResult) : Task.FromException<CollectionUpdateDownload>(DownloadThrows); }
         public Task<CollectionUpdateOutcome> Apply(bool skipMissing, CancellationToken ct)
         {
             Calls.Add("apply");
@@ -382,27 +410,193 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
     [Fact]
     public async Task ADownloadThatFallsShortAppliesNothingAndSaysSo()
     {
-        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded };
-        var toasts = Substitute.For<IWindowNotificationService>();
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing };
+        var windows = Windows(Pressed("accept"), Pressed("close"));
 
-        await CollectionUpdateFlow.Run(Provider, ReviewAnsweredWith(ButtonDefinitionId.Accept), toasts, update, CancellationToken.None);
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
 
         update.Calls.Should().NotContain("apply");
-        toasts.Received(1).ShowToast(Arg.Is<string>(m => m.Contains("2.0")), ToastNotificationVariant.Failure, Arg.Any<TimeSpan?>());
+        TextOf(DialogsShown(windows).Last()).Should().Contain("2.0");
     }
 
     [Fact]
-    public async Task TheNotAllDownloadedToastEscapesTheNameAndTheVersionForMarkdown()
+    public async Task TheNotAllDownloadedDialogEscapesTheNameAndTheVersionForMarkdown()
     {
-        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, Name = "My_List [beta]*", NewVersionText = "2_0 [rc]" };
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, Name = "My_List [beta]*", NewVersionText = "2_0 [rc]", MissingArchives = TwoMissing };
+        var windows = Windows(Pressed("accept"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        var text = TextOf(DialogsShown(windows).Last());
+        text.Should().Contain(MarkdownText.InlineMidLine("My_List [beta]*")).And.Contain(MarkdownText.InlineMidLine("2_0 [rc]"))
+            .And.NotContain("My_List [beta]*").And.NotContain("2_0 [rc]");
+    }
+
+    private static readonly MissingArchive[] TwoMissing =
+    [
+        new("Needs-Browser.7z", "Needs a download in your browser", CanOpenPage: true),
+        new("By-Hand.zip", "Needs a manual download", CanOpenPage: false),
+    ];
+
+    private sealed class CapturedLogs : ILoggerProvider
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public ILogger CreateLogger(string categoryName) => new Capture(Entries);
+        public void Dispose() { }
+
+        private sealed class Capture(List<(LogLevel, string)> entries) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (entries) entries.Add((logLevel, formatter(state, exception)));
+            }
+        }
+    }
+
+    private static (ServiceProvider Services, CapturedLogs Logs) LoggingServices()
+    {
+        var logs = new CapturedLogs();
+        var services = new ServiceCollection().AddLogging(builder => builder.AddProvider(logs)).BuildServiceProvider();
+        return (services, logs);
+    }
+
+    private static string TextOf(IDialog dialog) => ((Dialog)dialog).ViewModel.ContentViewModel.Should().BeAssignableTo<IDialogStandardContentViewModel>().Subject.Text;
+
+    [Fact]
+    public async Task ADownloadThatFallsShortLogsAWarningNamingTheListAndTheMissingArchives()
+    {
+        var (services, logs) = LoggingServices();
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, Name = "Big List", MissingArchives = TwoMissing };
+
+        await CollectionUpdateFlow.Run(services, Windows(Pressed("accept"), Pressed("close")), Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        var warning = logs.Entries.Should().ContainSingle(entry => entry.Level >= LogLevel.Warning).Subject.Message;
+        warning.Should().Contain("Big List").And.Contain("Needs-Browser.7z").And.Contain("By-Hand.zip");
+    }
+
+    [Fact]
+    public async Task ADownloadThatFallsShortShowsADialogNamingWhatIsMissingAndWhyInsteadOfAToast()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing };
+        var toasts = Substitute.For<IWindowNotificationService>();
+        var windows = Windows(Pressed("accept"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, toasts, update, CancellationToken.None);
+
+        var text = TextOf(DialogsShown(windows).Last());
+        text.Should().Contain("Needs-Browser.7z").And.Contain("Needs a download in your browser").And.Contain("By-Hand.zip").And.Contain("Needs a manual download");
+        toasts.ReceivedCalls().Should().BeEmpty();
+        update.Calls.Should().NotContain("apply");
+        update.MissingHandlesDisposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TheMissingArchivesDialogOffersToOpenPagesOnlyWhenAnArchiveHasOne()
+    {
+        var withPage = Windows(Pressed("accept"), Pressed("close"));
+        await CollectionUpdateFlow.Run(Provider, withPage, Substitute.For<IWindowNotificationService>(),
+            new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing }, CancellationToken.None);
+        var withoutPage = Windows(Pressed("accept"), Pressed("close"));
+        await CollectionUpdateFlow.Run(Provider, withoutPage, Substitute.For<IWindowNotificationService>(),
+            new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = [TwoMissing[1]] }, CancellationToken.None);
+
+        ((Dialog)DialogsShown(withPage).Last()).ViewModel.ButtonDefinitions.Select(b => b.Text).Should().Contain(Language.CollectionUpdate_Missing_OpenPages);
+        ((Dialog)DialogsShown(withoutPage).Last()).ViewModel.ButtonDefinitions.Select(b => b.Text).Should().NotContain(Language.CollectionUpdate_Missing_OpenPages);
+    }
+
+    [Fact]
+    public async Task OpeningThePagesAndCheckingAgainAppliesTheUpdateOnceTheFilesAreThere()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing, DownloadedWhenCheckedAgain = true };
         var toasts = Substitute.For<IWindowNotificationService>();
 
-        await CollectionUpdateFlow.Run(Provider, ReviewAnsweredWith(ButtonDefinitionId.Accept), toasts, update, CancellationToken.None);
+        await CollectionUpdateFlow.Run(Provider, Windows(Pressed("accept"), Pressed("open-missing-pages"), Pressed("check-again")), toasts, update, CancellationToken.None);
 
-        toasts.Received(1).ShowToast(
-            Arg.Is<string>(m => m.Contains(MarkdownText.InlineMidLine("My_List [beta]*")) && m.Contains(MarkdownText.InlineMidLine("2_0 [rc]"))
-                                && !m.Contains("My_List [beta]*") && !m.Contains("2_0 [rc]")),
-            ToastNotificationVariant.Failure, Arg.Any<TimeSpan?>());
+        update.PagesOpened.Should().Be(1);
+        update.Calls.Should().ContainInOrder("download", "missing", "openPages", "isDownloaded", "apply");
+        toasts.Received(1).ShowToast("Toast text", ToastNotificationVariant.Success, Arg.Any<TimeSpan?>());
+    }
+
+    [Fact]
+    public async Task CheckingAgainWhileArchivesAreStillMissingShowsTheDialogAgainAndAppliesNothing()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing, DownloadedWhenCheckedAgain = false };
+        var windows = Windows(Pressed("accept"), Pressed("check-again"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        DialogsShown(windows).Should().HaveCount(3);
+        update.Calls.Should().NotContain("apply");
+        update.MissingHandlesDisposed.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task TheOpenPagesButtonStaysWhileMorePagesAreLeftAndGoesWhenNoneAre()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing, PagesLeft = 2 };
+        var windows = Windows(Pressed("accept"), Pressed("open-missing-pages"), Pressed("open-missing-pages"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        update.PagesOpened.Should().Be(2);
+        var missingDialogs = DialogsShown(windows).Skip(1).Select(d => ((Dialog)d).ViewModel.ButtonDefinitions.Select(b => b.Text).ToArray()).ToArray();
+        missingDialogs[1].Should().Contain(Language.CollectionUpdate_Missing_OpenPages);
+        missingDialogs[2].Should().NotContain(Language.CollectionUpdate_Missing_OpenPages);
+    }
+
+    [Fact]
+    public async Task CheckingAgainReadsTheMissingArchivesWhileTheEarlierListIsStillHeld()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing };
+        var windows = Windows(Pressed("accept"), Pressed("check-again"), Pressed("check-again"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        update.HandlesLiveAtRead.Should().Equal([0, 1, 1], "releasing the earlier list first would let the acquirer drop the rows the pages open from");
+        update.MissingHandlesDisposed.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task ADownloadThatFallsShortWithNoNamedArchivesLogsThatTheSourceCouldNotNameThem()
+    {
+        var (services, logs) = LoggingServices();
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = [] };
+
+        await CollectionUpdateFlow.Run(services, Windows(Pressed("accept"), Pressed("close")), Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        logs.Entries.Should().ContainSingle(entry => entry.Level >= LogLevel.Warning).Which.Message.Should().NotContain(" 0 archives");
+    }
+
+    [Fact]
+    public async Task ARefusalFromTheDownloadStepIsAPlainDialogAndAWarning()
+    {
+        var (services, logs) = LoggingServices();
+        var update = new FakeUpdate(downloaded: false) { DownloadThrows = new LoadoutVerbRefusedException("Nexus Mods did not answer: timeout") };
+        var toasts = Substitute.For<IWindowNotificationService>();
+        var windows = Windows(Pressed("accept"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(services, windows, toasts, update, CancellationToken.None);
+
+        TextOf(DialogsShown(windows).Last()).Should().Contain("Nexus Mods did not answer: timeout");
+        toasts.ReceivedCalls().Should().BeEmpty();
+        logs.Entries.Should().Contain(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("Nexus Mods did not answer"));
+    }
+
+    [Fact]
+    public async Task ARefusalAfterTheUpdateWasAppliedIsNotReportedAsAnUpdateThatDidNotStart()
+    {
+        var (services, logs) = LoggingServices();
+        var update = new FakeUpdate(downloaded: true, OutcomeOf()) { ApplyThrows = new LoadoutVerbRefusedException("The loadout is locked") };
+        var toasts = Substitute.For<IWindowNotificationService>();
+        var windows = Windows(Pressed("accept"));
+
+        await CollectionUpdateFlow.Run(services, windows, toasts, update, CancellationToken.None);
+
+        DialogsShown(windows).Where(dialog => ((Dialog)dialog).ViewModel.ContentViewModel is IDialogStandardContentViewModel).Select(TextOf).Should().NotContain(text => text.Contains("wasn't updated"));
+        toasts.Received(1).ShowToast(Arg.Is<string>(text => text.Contains("The loadout is locked")), ToastNotificationVariant.Failure, Arg.Any<TimeSpan?>());
+        logs.Entries.Should().Contain(entry => entry.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -626,16 +820,17 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
     [Fact]
     public async Task TheGenericFlowNeverCallsAVersionARevision()
     {
-        var failing = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded };
+        var failing = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing };
         var toasts = Substitute.For<IWindowNotificationService>();
-        await CollectionUpdateFlow.Run(Provider, ReviewAnsweredWith(ButtonDefinitionId.Accept), toasts, failing, CancellationToken.None);
+        var windows = Windows(Pressed("accept"), Pressed("close"));
+        await CollectionUpdateFlow.Run(Provider, windows, toasts, failing, CancellationToken.None);
 
         var throwing = new FakeUpdate(downloaded: true) { ApplyThrows = new InvalidOperationException("boom") };
         await CollectionUpdateFlow.Run(Provider, ReviewAnsweredWith(ButtonDefinitionId.Accept), toasts, throwing, CancellationToken.None);
 
-        var messages = toasts.ReceivedCalls().Select(call => (string)call.GetArguments()[0]!).ToArray();
+        var messages = toasts.ReceivedCalls().Select(call => (string)call.GetArguments()[0]!).Append(TextOf(DialogsShown(windows).Last())).ToArray();
         messages.Should().HaveCount(2).And.OnlyContain(m => !m.Contains("revision", StringComparison.OrdinalIgnoreCase));
-        messages[1].Should().Be("Couldn't update Big List to 2.0: boom");
+        messages[0].Should().Be("Couldn't update Big List to 2.0: boom");
     }
 
     [Fact]

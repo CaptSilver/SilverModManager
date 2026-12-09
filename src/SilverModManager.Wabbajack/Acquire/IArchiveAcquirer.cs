@@ -59,6 +59,9 @@ public interface IArchiveAcquirer
     /// <summary>Stops the run that is under way, if any, whoever started it. <see cref="Run"/> then ends with a cancellation.</summary>
     void Cancel();
 
+    /// <summary>How many pages one press of "Open next five" opens: a person can fetch that many at a time, and a list can have hundreds.</summary>
+    public const int OpenBatchSize = 5;
+
     /// <summary>Opens the pages of up to <paramref name="count"/> Browser rows that have not been opened yet, and returns how many it opened.</summary>
     int OpenNext(int count);
 

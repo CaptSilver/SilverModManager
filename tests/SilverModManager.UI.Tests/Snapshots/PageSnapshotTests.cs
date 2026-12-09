@@ -358,6 +358,7 @@ public class PageSnapshotTests(IServiceProvider provider) : AUiTest(provider)
         public Task<CollectionUpdateReview> Review(IProgress<string>? progress, CancellationToken ct) => throw new NotSupportedException();
         public Task<bool> IsDownloaded(CancellationToken ct) => throw new NotSupportedException();
         public Task<CollectionUpdateDownload> Download(CancellationToken ct) => throw new NotSupportedException();
+        public Task<IMissingArchives> Missing(CancellationToken ct) => throw new NotSupportedException();
         public Task<CollectionUpdateOutcome> Apply(bool skipMissing, CancellationToken ct) => throw new NotSupportedException();
     }
 

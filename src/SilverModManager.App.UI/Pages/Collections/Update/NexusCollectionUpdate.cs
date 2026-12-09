@@ -148,6 +148,28 @@ public sealed class NexusCollectionUpdate : ICollectionUpdate
             : CollectionUpdateDownload.NotAllDownloaded;
     }
 
+    public async Task<IMissingArchives> Missing(CancellationToken ct)
+    {
+        var db = _connection.Db;
+        var missing = CollectionDownloader.GetItems(await Target(ct), CollectionDownloader.ItemType.Required)
+            .Where(download => CollectionDownloader.GetStatus(download, db).IsNotDownloaded())
+            .Select(download => new MissingArchive(download.Name, Language.CollectionUpdate_Missing_NexusReason, CanOpenPage: false))
+            .ToArray();
+        return new NexusMissingArchives(missing);
+    }
+
+    /// <summary>
+    /// A Nexus update has no page to open: the collection's own download page is where its files are fetched, and the
+    /// update only asks whether they are all there.
+    /// </summary>
+    private sealed class NexusMissingArchives(IReadOnlyList<MissingArchive> archives) : IMissingArchives
+    {
+        public IReadOnlyList<MissingArchive> Archives => archives;
+        public bool HasPagesToOpen => false;
+        public Task<int> OpenPages(CancellationToken ct) => throw new NotSupportedException("A Nexus Mods collection update has no download pages to open");
+        public void Dispose() { }
+    }
+
     /// <remarks>
     /// <paramref name="skipMissing"/> is not used: a Nexus update refuses unless every archive it needs is in the
     /// library, and its review never offers to skip any.

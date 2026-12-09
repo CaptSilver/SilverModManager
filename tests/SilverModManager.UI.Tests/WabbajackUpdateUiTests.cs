@@ -26,6 +26,7 @@ using SilverModManager.App.UI.Pages.WabbajackGallery;
 using SilverModManager.App.UI.Windows;
 using SilverModManager.App.UI.WorkspaceSystem;
 using SilverModManager.MnemonicDB.Abstractions;
+using SilverModManager.MnemonicDB.Abstractions.TxFunctions;
 using ReactiveUI;
 using SilverModManager.Sdk;
 using SilverModManager.Sdk.Errors;
@@ -120,6 +121,10 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
         public Exception? ApplyThrows { get; set; }
         public TxId? RestorePoint { get; set; }
         public bool Downloaded { get; set; }
+        public IReadOnlyList<ArchivePlanRow> Missing { get; set; } = [];
+        public int Downloads { get; private set; }
+
+        public override Task<IReadOnlyList<ArchivePlanRow>> MissingArchives(LoadoutId loadout, WabbajackModlistLibraryFile.ReadOnly newFile, CancellationToken ct) => Task.FromResult(Missing);
 
         public override Task<ModlistUpdatePreviewResult> Review(WabbajackModlistLoadoutGroup.ReadOnly group, WabbajackModlistLibraryFile.ReadOnly newFile, CancellationToken ct)
         {
@@ -129,7 +134,7 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
 
         public override Task<bool> IsDownloaded(WabbajackModlistLibraryFile.ReadOnly newFile, LoadoutId loadout, CancellationToken ct) => Task.FromResult(Downloaded);
 
-        public override Task Download(WabbajackModlistLibraryFile.ReadOnly newFile, LoadoutId loadout, CancellationToken ct) => Task.CompletedTask;
+        public override Task Download(WabbajackModlistLibraryFile.ReadOnly newFile, LoadoutId loadout, CancellationToken ct) { Downloads++; return Task.CompletedTask; }
 
         public override Task<WabbajackModlistLoadoutGroup.ReadOnly> Apply(
             WabbajackModlistLoadoutGroup.ReadOnly group, WabbajackModlistLibraryFile.ReadOnly newFile, bool skipMissing, IReadOnlySet<RelativePath> gameFilesToKeep, CancellationToken ct)
@@ -962,6 +967,165 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
         updater.Applied.Should().ContainSingle().Which.File.Should().Be(two.Id);
         gallery.ReceivedCalls().Should().BeEmpty();
         update.NewVersionText.Should().Be("Version 3.3");
+    }
+
+    // ---- archives the download step leaves missing ----
+
+    private static ArchivePlanRow MissingRow(ArchiveState state, string name, string? reason = null, bool withPage = true)
+        => new(new ArchiveEntry(FileIdentity.XxHash64(Hash.From((ulong)name.Length)), 4_000, name, "", new ManualState(new Uri("https://example.test/a"), "get it")),
+            state, reason, withPage ? new Uri("https://example.test/page") : null, null);
+
+    private sealed class Hold : IDisposable
+    {
+        public int Disposed { get; private set; }
+        public void Dispose() => Disposed++;
+    }
+
+    private async Task<(WabbajackCollectionUpdate Update, FakeUpdater Updater, IArchiveAcquirer Acquirer, Hold Hold, WabbajackModlistLibraryFile.ReadOnly File)> MissingSetup(params ArchivePlanRow[] missing)
+    {
+        var (_, _, two, group) = await OlderInstalled("missing-archives");
+        var updater = new FakeUpdater(Provider) { Downloaded = false, Missing = missing };
+        var hold = new Hold();
+        var acquirer = Substitute.For<IArchiveAcquirer>();
+        acquirer.Attach().Returns(hold);
+        acquirer.Plan.Returns(new ArchivePlan([.. missing], LibraryFileId.From(two.Id)));
+        var update = new WabbajackCollectionUpdate(With((typeof(IWabbajackGalleryService), Substitute.For<IWabbajackGalleryService>()), (typeof(ModlistUpdater), updater), (typeof(IArchiveAcquirer), acquirer)), group, two);
+        return (update, updater, acquirer, hold, two);
+    }
+
+    [Fact]
+    public async Task MissingArchivesAreNamedWithTheStateTheListPageShowsAndWhetherAPageCanBeOpened()
+    {
+        var (update, _, _, _, _) = await MissingSetup(
+            MissingRow(ArchiveState.Browser, "Needs-Browser.7z"),
+            MissingRow(ArchiveState.Manual, "By-Hand.zip", reason: "Download it from the author's page", withPage: false));
+        await update.Download(CancellationToken.None);
+
+        using var missing = await update.Missing(CancellationToken.None);
+
+        missing.Archives.Should().Equal(
+            new MissingArchive("Needs-Browser.7z", "Needs a download in your browser", CanOpenPage: true),
+            new MissingArchive("By-Hand.zip", "Needs a manual download: Download it from the author's page", CanOpenPage: false));
+    }
+
+    [Fact]
+    public async Task TheAcquirerKeepsThePlansRowsAfterADownloadThatFellShortUntilTheMissingListIsReleased()
+    {
+        var (update, _, acquirer, hold, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+
+        (await update.Download(CancellationToken.None)).Should().Be(CollectionUpdateDownload.NotAllDownloaded);
+        acquirer.Received(1).Attach();
+        hold.Disposed.Should().Be(0, "the rows the acquirer holds are what the pages are opened from");
+
+        (await update.Missing(CancellationToken.None)).Dispose();
+        hold.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ADownloadThatGotEverythingReleasesTheAcquirerAtOnce()
+    {
+        var (update, updater, _, hold, _) = await MissingSetup();
+        updater.Downloaded = true;
+
+        (await update.Download(CancellationToken.None)).Should().Be(CollectionUpdateDownload.Downloaded);
+
+        hold.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task OpeningThePagesUsesThePlanTheAcquirerAlreadyHoldsForThisList()
+    {
+        var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+
+        (await missing.OpenPages(CancellationToken.None)).Should().Be(1);
+
+        updater.Downloads.Should().Be(1, "the acquirer already holds this list's plan");
+    }
+
+    [Fact]
+    public async Task OpeningThePagesAfterAnotherListTookTheAcquirerPlansThisListAgainFirst()
+    {
+        var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.Plan.Returns(new ArchivePlan([], LibraryFileId.From(EntityId.From(1))));
+        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+
+        await missing.OpenPages(CancellationToken.None);
+
+        updater.Downloads.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task OpeningThePagesPlansThisListAgainWhenTheAcquirerHoldsItsPlanWithoutRows()
+    {
+        var (update, updater, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.Plan.Returns(new ArchivePlan([], LibraryFileId.From(two.Id)));
+        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+
+        await missing.OpenPages(CancellationToken.None);
+
+        updater.Downloads.Should().Be(2, "a plan with no rows has nothing to open");
+    }
+
+    [Fact]
+    public async Task OpeningThePagesOpensOneBatchAndOffersMoreWhileBrowserRowsAreUnopened()
+    {
+        var (update, _, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.OpenNext(Arg.Any<int>()).Returns(1);
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+        missing.HasPagesToOpen.Should().BeTrue();
+
+        await missing.OpenPages(CancellationToken.None);
+
+        acquirer.Received().OpenNext(IArchiveAcquirer.OpenBatchSize);
+        acquirer.DidNotReceive().OpenNext(int.MaxValue);
+        missing.HasPagesToOpen.Should().BeTrue("the plan still has an unopened Browser row");
+
+        acquirer.Plan.Returns(new ArchivePlan([MissingRow(ArchiveState.Browser, "Needs-Browser.7z") with { Opened = true }], LibraryFileId.From(two.Id)));
+        await missing.OpenPages(CancellationToken.None);
+        missing.HasPagesToOpen.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ACheckedAgainListDoesNotOfferPagesThatTheAcquirerAlreadyOpened()
+    {
+        var (update, _, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.Plan.Returns(new ArchivePlan([MissingRow(ArchiveState.Browser, "Needs-Browser.7z") with { Opened = true }], LibraryFileId.From(two.Id)));
+        await update.Download(CancellationToken.None);
+
+        using var missing = await update.Missing(CancellationToken.None);
+
+        missing.HasPagesToOpen.Should().BeFalse("the fresh rows never carry Opened; the acquirer's plan knows the user opened them");
+    }
+
+    [Fact]
+    public async Task AFailureReadingTheMissingArchivesReleasesTheHoldTheDownloadParked()
+    {
+        var (_, _, two, group) = await OlderInstalled("missing-fails");
+        var updater = new FakeUpdater(Provider) { Downloaded = false, Missing = [MissingRow(ArchiveState.Browser, "Needs-Browser.7z")] };
+        var hold = new Hold();
+        var acquirer = Substitute.For<IArchiveAcquirer>();
+        acquirer.Attach().Returns(hold);
+        var update = new WabbajackCollectionUpdate(With((typeof(IWabbajackGalleryService), Substitute.For<IWabbajackGalleryService>()), (typeof(ModlistUpdater), updater), (typeof(IArchiveAcquirer), acquirer)), group, two);
+        await update.Download(CancellationToken.None);
+        // The installed group goes away between the download and the check, as when the list is removed meanwhile.
+        using (var tx = Connection.BeginTransaction())
+        {
+            tx.Delete(group.Id, recursive: false);
+            await tx.Commit();
+        }
+
+        var read = async () => await update.Missing(CancellationToken.None);
+
+        await read.Should().ThrowAsync<Exception>();
+        hold.Disposed.Should().Be(1);
     }
 
     // ---- the gallery ----

@@ -55,34 +55,9 @@ internal static class CollectionUpdateFlow
         var logger = serviceProvider.GetRequiredService<ILogger<CollectionDownloadViewModel>>();
         try
         {
-            // The review can fetch the new list and hash archives; the progress dialog shows that and can stop it.
-            var checkedUpdate = await CollectionUpdateProgressDialog.Run(
-                windowManager,
-                string.Format(Language.CollectionUpdate_Menu_UpdateTo, update.NewVersionText),
-                Language.CollectionUpdate_Progress_Checking,
-                async (progress, ct) => new ReviewedUpdate(await update.Review(progress, ct), await update.IsDownloaded(ct)),
-                cancellationToken);
-            if (checkedUpdate is null) return;
+            if (await Prepare(windowManager, logger, update, cancellationToken) is not { } skipMissing) return;
 
-            var (review, isDownloaded) = checkedUpdate;
-            var (dialog, choices) = CollectionUpdateReviewDialog.Create(update, review, isDownloaded);
-            var answer = await windowManager.ShowDialog(dialog, DialogWindowType.Modal);
-            if (answer.ButtonId != ButtonDefinitionId.Accept) return;
-
-            if (!isDownloaded)
-            {
-                switch (await update.Download(cancellationToken))
-                {
-                    case CollectionUpdateDownload.CantDownload:
-                        // The source already said why (login, premium).
-                        return;
-                    case CollectionUpdateDownload.NotAllDownloaded:
-                        notifications.ShowToast(string.Format(Language.CollectionUpdate_NotAllDownloaded, MarkdownText.InlineMidLine(update.Name), MarkdownText.InlineMidLine(update.NewVersionText)), ToastNotificationVariant.Failure);
-                        return;
-                }
-            }
-
-            var outcome = await update.Apply(choices.SkipMissing, cancellationToken);
+            var outcome = await update.Apply(skipMissing, cancellationToken);
             var succeeded = outcome is { Error: null, Failed: 0, Warnings: 0 };
             if (outcome.Error is not null) logger.LogError(outcome.Error, "Updating `{Name}` to {To} stopped early", update.Name, update.NewVersionText);
             notifications.ShowToast(outcome.ToastText, succeeded ? ToastNotificationVariant.Success : ToastNotificationVariant.Failure);
@@ -100,6 +75,124 @@ internal static class CollectionUpdateFlow
             logger.LogError(e, "Updating `{Name}` to {To} failed", update.Name, update.NewVersionText);
             notifications.ShowToast(string.Format(Language.CollectionUpdate_Failed, MarkdownText.InlineMidLine(update.Name), MarkdownText.InlineMidLine(update.NewVersionText), MarkdownText.Message(e)), ToastNotificationVariant.Failure);
         }
+    }
+
+    /// <summary>
+    /// Everything before the update is written: the review, the user's go-ahead and the download. Returns whether to skip
+    /// the archives that are still missing, or null when the update should not go on. A refusal here is on purpose and
+    /// its message says what to change, so it is a plain dialog, not a stack trace; the update has not started, which
+    /// is what the dialog says. A refusal from later steps is not caught here: by then the update may have been applied.
+    /// </summary>
+    private static async Task<bool?> Prepare(IWindowManager windowManager, ILogger logger, ICollectionUpdate update, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // The review can fetch the new list and hash archives; the progress dialog shows that and can stop it.
+            var checkedUpdate = await CollectionUpdateProgressDialog.Run(
+                windowManager,
+                string.Format(Language.CollectionUpdate_Menu_UpdateTo, update.NewVersionText),
+                Language.CollectionUpdate_Progress_Checking,
+                async (progress, ct) => new ReviewedUpdate(await update.Review(progress, ct), await update.IsDownloaded(ct)),
+                cancellationToken);
+            if (checkedUpdate is null) return null;
+
+            var (review, isDownloaded) = checkedUpdate;
+            var (dialog, choices) = CollectionUpdateReviewDialog.Create(update, review, isDownloaded);
+            var answer = await windowManager.ShowDialog(dialog, DialogWindowType.Modal);
+            if (answer.ButtonId != ButtonDefinitionId.Accept) return null;
+
+            if (!isDownloaded)
+            {
+                switch (await update.Download(cancellationToken))
+                {
+                    case CollectionUpdateDownload.CantDownload:
+                        // The source already said why (login, premium).
+                        return null;
+                    case CollectionUpdateDownload.NotAllDownloaded:
+                        if (!await ResolveMissing(windowManager, logger, update, cancellationToken)) return null;
+                        break;
+                }
+            }
+
+            return choices.SkipMissing;
+        }
+        catch (UserFacingException e)
+        {
+            logger.LogWarning(e, "Updating `{Name}` to {To} was refused: {Reason}", update.Name, update.NewVersionText, e.Message);
+            await windowManager.ShowDialog(
+                DialogFactory.CreateStandardDialog(
+                    Language.CollectionUpdate_Refused_Title,
+                    new StandardDialogParameters { Text = string.Format(Language.CollectionUpdate_Refused_Text, MarkdownText.InlineMidLine(update.Name), MarkdownText.InlineMidLine(update.NewVersionText), MarkdownText.Message(e)) },
+                    [DialogStandardButtons.Close]),
+                DialogWindowType.Modal);
+            return null;
+        }
+    }
+
+    internal static readonly ButtonDefinitionId OpenMissingPagesId = ButtonDefinitionId.From("open-missing-pages");
+    internal static readonly ButtonDefinitionId CheckAgainId = ButtonDefinitionId.From("check-again");
+
+    /// <summary>
+    /// The download step ended with archives still missing. Logs what is missing, tells the user in a dialog and, for the
+    /// archives that need the user's browser, opens their pages on request. "Check again" asks the update whether
+    /// everything is there now. Returns whether the update can go on to be applied.
+    /// </summary>
+    private static async Task<bool> ResolveMissing(IWindowManager windowManager, ILogger logger, ICollectionUpdate update, CancellationToken cancellationToken)
+    {
+        // Each re-read is made before the earlier list is released: a source that keeps its rows only while a list is
+        // held (the acquirer drops them otherwise) must never see a moment with none.
+        IMissingArchives? previous = null;
+        try
+        {
+            while (true)
+            {
+                var missing = await update.Missing(cancellationToken);
+                previous?.Dispose();
+                previous = missing;
+
+                if (missing.Archives.Count == 0)
+                    logger.LogWarning("Updating `{Name}` to {To} stopped: the download step left archives missing that the source could not name", update.Name, update.NewVersionText);
+                else
+                    logger.LogWarning(
+                        "Updating `{Name}` to {To} stopped: the download step left {Count} archives missing: {Archives}",
+                        update.Name, update.NewVersionText, missing.Archives.Count, string.Join("; ", missing.Archives.Select(static archive => $"{archive.Name} ({archive.Reason})")));
+
+                ButtonDefinitionId pressed;
+                do
+                {
+                    pressed = (await windowManager.ShowDialog(MissingDialog(update, missing.Archives, missing.HasPagesToOpen), DialogWindowType.Modal)).ButtonId;
+                    if (pressed != OpenMissingPagesId) continue;
+
+                    var opened = await missing.OpenPages(cancellationToken);
+                    logger.LogInformation("Opened {Count} download pages for the missing archives of `{Name}`", opened, update.Name);
+                } while (pressed == OpenMissingPagesId);
+
+                if (pressed != CheckAgainId) return false;
+                if (await update.IsDownloaded(cancellationToken)) return true;
+            }
+        }
+        finally
+        {
+            previous?.Dispose();
+        }
+    }
+
+    private static IDialog MissingDialog(ICollectionUpdate update, IReadOnlyList<MissingArchive> archives, bool canOpenPages)
+    {
+        var name = MarkdownText.InlineMidLine(update.Name);
+        var version = MarkdownText.InlineMidLine(update.NewVersionText);
+        var text = archives.Count == 0
+            ? string.Format(Language.CollectionUpdate_NotAllDownloaded, name, version)
+            : string.Format(
+                Language.CollectionUpdate_Missing_Text,
+                name,
+                version,
+                string.Join("\n", archives.Select(static archive => $"- {MarkdownText.InlineMidLine(archive.Name)}: {MarkdownText.InlineMidLine(archive.Reason)}")));
+
+        List<DialogButtonDefinition> buttons = [DialogStandardButtons.Close];
+        if (canOpenPages) buttons.Add(new DialogButtonDefinition(Language.CollectionUpdate_Missing_OpenPages, OpenMissingPagesId, ButtonAction.None, ButtonStyling.Default));
+        buttons.Add(new DialogButtonDefinition(Language.CollectionUpdate_Missing_CheckAgain, CheckAgainId, ButtonAction.Accept, ButtonStyling.Primary));
+        return DialogFactory.CreateStandardDialog(Language.CollectionUpdate_Missing_Title, new StandardDialogParameters { Text = text }, buttons.ToArray());
     }
 
     private sealed record ReviewedUpdate(CollectionUpdateReview Review, bool IsDownloaded);

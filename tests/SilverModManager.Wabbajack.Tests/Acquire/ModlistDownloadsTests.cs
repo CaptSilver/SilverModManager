@@ -126,6 +126,28 @@ public class ModlistDownloadsTests
         _log.Messages(LogLevel.Warning).Should().ContainSingle().Which.Should().Contain("Skyrim list").And.Contain("boom");
     }
 
+    [Fact]
+    public async Task ARunThatEndsLogsHowManyArchivesItHadToFetch()
+    {
+        _planner.Plan = MixedPlan();
+
+        await _downloads.Start(Skyrim, CancellationToken.None);
+
+        await WaitForLog(LogLevel.Information);
+        _log.Messages(LogLevel.Information).Should().ContainSingle().Which.Should().Contain("Skyrim list").And.Contain("3 archives");
+    }
+
+    [Fact]
+    public async Task ARunOverAPlanWithNothingToFetchSaysNothingWasDownloaded()
+    {
+        _planner.Plan = new ArchivePlan([Row(ArchiveState.Have, "have.7z"), Row(ArchiveState.Browser, "nexus.7z")]);
+
+        await _downloads.Start(Skyrim, CancellationToken.None);
+
+        await WaitForLog(LogLevel.Information);
+        _log.Messages(LogLevel.Information).Should().ContainSingle().Which.Should().Contain("Skyrim list").And.Contain("nothing was downloaded").And.NotContain("finished");
+    }
+
     private async Task WaitForLog(LogLevel level)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);

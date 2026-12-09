@@ -25,6 +25,13 @@ public interface ICollectionUpdate
     /// </summary>
     Task<CollectionUpdateDownload> Download(CancellationToken ct);
 
+    /// <summary>
+    /// What <see cref="CollectionUpdateDownload.NotAllDownloaded"/> left out, read now. The result also holds whatever
+    /// the source needs to keep so the user can fetch the files (see <see cref="IMissingArchives.OpenPages"/>); the
+    /// caller disposes it when the user is done with the list. An empty list means the source cannot name them.
+    /// </summary>
+    Task<IMissingArchives> Missing(CancellationToken ct);
+
     /// <summary>Moves the installed collection to the new version. <paramref name="skipMissing"/> leaves out files whose archive is missing.</summary>
     Task<CollectionUpdateOutcome> Apply(bool skipMissing, CancellationToken ct);
 }
@@ -38,4 +45,22 @@ public enum CollectionUpdateDownload
 
     /// <summary>Some of what the update needs did not arrive, so applying it would install only part.</summary>
     NotAllDownloaded,
+}
+
+/// <summary>An archive the update still lacks. <paramref name="Reason"/> says why the app could not fetch it and what to do about it.</summary>
+public sealed record MissingArchive(string Name, string Reason, bool CanOpenPage);
+
+/// <summary>The archives an update still lacks and the way to open the pages the user fetches them from.</summary>
+public interface IMissingArchives : IDisposable
+{
+    IReadOnlyList<MissingArchive> Archives { get; }
+
+    /// <summary>Whether <see cref="OpenPages"/> still has pages to open: some archive has one that has not been opened yet.</summary>
+    bool HasPagesToOpen { get; }
+
+    /// <summary>
+    /// Opens the next batch of download pages of the archives that have one, in the user's browser, and returns how many
+    /// it opened. Press again while <see cref="HasPagesToOpen"/> is set.
+    /// </summary>
+    Task<int> OpenPages(CancellationToken ct);
 }

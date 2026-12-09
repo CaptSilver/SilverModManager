@@ -286,7 +286,7 @@ public partial class WabbajackModlistViewModel : APageViewModel<IWabbajackModlis
             else ArchiveFilter = WabbajackArchiveFilter.Missing;
         }, this.WhenAnyValue(vm => vm.CanShowMissing));
         this.WhenAnyValue(vm => vm.ArchiveFilter).Skip(1).Subscribe(_ => ShowFiltered(rebuild: true));
-        OpenNextFiveCommand = ReactiveCommand.Create(() => { _acquirer.OpenNext(5); }, this.WhenAnyValue(vm => vm.HasStartedDownloads));
+        OpenNextFiveCommand = ReactiveCommand.Create(() => { _acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize); }, this.WhenAnyValue(vm => vm.HasStartedDownloads));
         CheckInboxCommand = ReactiveCommand.CreateFromTask(async () => await Guarded(async token => ShowUnmatched(await _service.CheckInbox(token))));
         OpenInboxFolderCommand = ReactiveCommand.Create(() => _service.OpenInboxFolder());
         ChooseDownloadsFolderCommand = ReactiveCommand.CreateFromTask(async () =>

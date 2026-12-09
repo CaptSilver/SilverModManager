@@ -39,6 +39,7 @@ public sealed class WabbajackCollectionUpdate : ICollectionUpdate
     private LibraryFileId? _newFile;
     private IReadOnlySet<RelativePath>? _gameFilesKept;
     private IReadOnlyList<string> _removed = [];
+    private IDisposable? _hold;
 
     public WabbajackCollectionUpdate(IServiceProvider services, WabbajackModlistLoadoutGroup.ReadOnly group, GalleryEntry entry)
         : this(services, group, entry.Version, ModlistIdentity.IsReupload(entry, group.Modlist) ? Language.CollectionUpdate_Note_Reupload : null)
@@ -160,8 +161,89 @@ public sealed class WabbajackCollectionUpdate : ICollectionUpdate
     {
         var file = await NewFile(null, ct);
         var loadout = LoadoutOf();
-        await _updater.Download(file, loadout, ct);
-        return await _updater.IsDownloaded(file, loadout, ct) ? CollectionUpdateDownload.Downloaded : CollectionUpdateDownload.NotAllDownloaded;
+
+        // The acquirer drops a plan's rows once its run ends and no page shows them. Holding a page open keeps them for
+        // the user to open the Browser rows from, until Missing hands the hold on or the update is over.
+        var hold = _services.GetRequiredService<IArchiveAcquirer>().Attach();
+        try
+        {
+            await _updater.Download(file, loadout, ct);
+            if (await _updater.IsDownloaded(file, loadout, ct))
+            {
+                hold.Dispose();
+                return CollectionUpdateDownload.Downloaded;
+            }
+        }
+        catch
+        {
+            hold.Dispose();
+            throw;
+        }
+
+        Interlocked.Exchange(ref _hold, hold)?.Dispose();
+        return CollectionUpdateDownload.NotAllDownloaded;
+    }
+
+    public async Task<IMissingArchives> Missing(CancellationToken ct)
+    {
+        // The hold comes first so that every way out of this method releases it, including a failure to find the file.
+        var acquirer = _services.GetRequiredService<IArchiveAcquirer>();
+        var hold = Interlocked.Exchange(ref _hold, null) ?? acquirer.Attach();
+        try
+        {
+            var file = await NewFile(null, ct);
+            var loadout = LoadoutOf();
+            var rows = await _updater.MissingArchives(loadout, file, ct);
+
+            // The rows just read never carry Opened. When the acquirer holds this list's plan, it knows which pages the
+            // user opened already, and offering them again would open nothing.
+            var plan = acquirer.Plan;
+            var toOpen = plan.Modlist == LibraryFileId.From(file.Id) && plan.Rows.Count > 0 ? plan.Rows.Any(IsUnopened) : rows.Any(MissingModlistArchives.IsOpenable);
+            return new MissingModlistArchives(this, file, loadout, rows, toOpen, hold);
+        }
+        catch
+        {
+            hold.Dispose();
+            throw;
+        }
+    }
+
+    private static bool IsUnopened(ArchivePlanRow row) => MissingModlistArchives.IsOpenable(row) && !row.Opened;
+
+    /// <summary>
+    /// The missing archives worded as the list page words them. The pages open through the acquirer, as "Open next five"
+    /// does on that page: it marks the rows opened and expects the user's Nexus Mods downloads, which a bare browser
+    /// launch would not.
+    /// </summary>
+    private sealed class MissingModlistArchives(
+        WabbajackCollectionUpdate owner, WabbajackModlistLibraryFile.ReadOnly file, LoadoutId loadout, IReadOnlyList<ArchivePlanRow> rows, bool hasPagesToOpen, IDisposable hold) : IMissingArchives
+    {
+        public IReadOnlyList<MissingArchive> Archives { get; } = [.. rows.Select(static row => new MissingArchive(row.Archive.Name, ReasonOf(row), CanOpenPage: IsOpenable(row)))];
+
+        public bool HasPagesToOpen { get; private set; } = hasPagesToOpen;
+
+        internal static bool IsOpenable(ArchivePlanRow row) => row.State == ArchiveState.Browser && row.Page is not null;
+
+        public async Task<int> OpenPages(CancellationToken ct)
+        {
+            var acquirer = owner._services.GetRequiredService<IArchiveAcquirer>();
+            // Another list's run or page may have taken the acquirer since, or its rows were dropped while no page held
+            // them; planning this list again puts them back.
+            var plan = acquirer.Plan;
+            if (plan.Modlist != LibraryFileId.From(file.Id) || plan.Rows.Count == 0) await owner._updater.Download(file, loadout, ct);
+            // One batch per press, as on the list page: a list can leave hundreds of pages and a browser cannot take them at once.
+            var opened = acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize);
+            HasPagesToOpen = acquirer.Plan.Rows.Any(IsUnopened);
+            return opened;
+        }
+
+        public void Dispose() => hold.Dispose();
+
+        private static string ReasonOf(ArchivePlanRow row)
+        {
+            var state = WabbajackModlistText.State(row);
+            return string.IsNullOrEmpty(row.Reason) ? state : $"{state}: {row.Reason}";
+        }
     }
 
     public async Task<CollectionUpdateOutcome> Apply(bool skipMissing, CancellationToken ct)

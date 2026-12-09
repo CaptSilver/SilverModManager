@@ -6567,6 +6567,69 @@ namespace SilverModManager.App.UI.Resources {
         }
 
         /// <summary>
+        ///   Looks up a localized string similar to Update not applied.
+        /// </summary>
+        public static string CollectionUpdate_Missing_Title {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_Title", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} wasn't updated to {1} because these files are still missing:.
+        /// </summary>
+        public static string CollectionUpdate_Missing_Text {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_Text", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Open download pages.
+        /// </summary>
+        public static string CollectionUpdate_Missing_OpenPages {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_OpenPages", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Check again.
+        /// </summary>
+        public static string CollectionUpdate_Missing_CheckAgain {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_CheckAgain", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Not in your library yet, download it from the collection's page.
+        /// </summary>
+        public static string CollectionUpdate_Missing_NexusReason {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_NexusReason", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Update not started.
+        /// </summary>
+        public static string CollectionUpdate_Refused_Title {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Refused_Title", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} wasn't updated to {1}. {2}.
+        /// </summary>
+        public static string CollectionUpdate_Refused_Text {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Refused_Text", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to Some files for {0} {1} didn't download, so {0} wasn't updated. Check the Downloads page, then press Update again..
         /// </summary>
         public static string CollectionUpdate_NotAllDownloaded {
