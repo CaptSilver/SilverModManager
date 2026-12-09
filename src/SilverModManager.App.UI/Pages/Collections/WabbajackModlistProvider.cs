@@ -30,12 +30,26 @@ public sealed class WabbajackModlistProvider(IServiceProvider services) : IColle
     public CollectionSource ForGroup(CollectionGroup.ReadOnly group, LoadoutId loadout) =>
         new WabbajackModlistSource(services, loadout, ModlistGroup(group).Modlist);
 
+    /// <summary>
+    /// Installed state of the file the group is on now. An update switches the group to a new file, so the file is
+    /// looked up again on every change instead of being fixed when the menu entry was built: the old file stops being
+    /// installed the moment the update lands, and watching it would drop the list from the Installed section.
+    /// </summary>
     public IObservable<bool> IsListedAsInstalled(CollectionGroup.ReadOnly group)
     {
-        var modlist = ModlistGroup(group);
+        var id = ModlistGroup(group).Id;
         var loadout = group.AsLoadoutItemGroup().AsLoadoutItem().LoadoutId;
-        return WabbajackModlistInstallState.Observe(services.GetRequiredService<IConnection>(), LibraryFileId.From(modlist.ModlistId.Value), loadout)
-            .Select(static install => install.State == WabbajackModlistCardState.Installed)
+        var connection = services.GetRequiredService<IConnection>();
+
+        return Observable.Defer(() => connection.Revisions
+                .Select(db => FileOf(db, id))
+                .Prepend(FileOf(connection.Db, id))
+                .DistinctUntilChanged())
+            .Select(file => file is { } current
+                ? WabbajackModlistInstallState.Observe(connection, LibraryFileId.From(current), loadout)
+                    .Select(static install => install.State == WabbajackModlistCardState.Installed)
+                : Observable.Return(false))
+            .Switch()
             .DistinctUntilChanged();
     }
 

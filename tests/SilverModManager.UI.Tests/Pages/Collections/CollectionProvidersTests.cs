@@ -80,6 +80,40 @@ public class CollectionProvidersTests(IServiceProvider provider) : AUiTest(provi
     }
 
     [Fact]
+    public async Task AModlistGroupStaysListedAsInstalledAfterAnUpdateSwitchesItToANewFile()
+    {
+        var loadout = await SeedLoadoutRow(GameStore.Steam, $"Wabbajack switched {Guid.NewGuid()}");
+        var group = await CollectionSeed.AddModlistGroup(Connection, loadout.LoadoutId, "Wabbajack switched", finished: true);
+        var collectionGroup = group.AsCollectionGroup();
+        var oldFile = group.ModlistId.Value;
+        var newFile = (await WabbajackGroupSeed.AddList(Connection, "2.0")).Id;
+
+        // The observable emits on the database thread while the test reads, hence the lock.
+        var gate = new object();
+        var listed = new List<bool>();
+        bool[] Seen()
+        {
+            lock (gate) return listed.ToArray();
+        }
+
+        using var subscription = Providers.IsListedAsInstalled(collectionGroup).Subscribe(value =>
+        {
+            lock (gate) listed.Add(value);
+        });
+        Seen().Should().Equal(true);
+
+        await WabbajackGroupSeed.Switch(Connection, group.Id, oldFile, newFile, finished: true);
+
+        // The switch and the install mark are separate writes, so a false between them is the update running.
+        // Wait for the value to come back, then make sure it stays: a watcher left on the old file reports
+        // false shortly after the revision lands and never recovers.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (!Seen()[^1] && DateTime.UtcNow < deadline) await Task.Delay(25);
+        await Task.Delay(750);
+        Seen()[^1].Should().BeTrue("the group is on the new file and installed again");
+    }
+
+    [Fact]
     public async Task AModlistOfTheLoadoutsGameIsPendingAndOneOfAnotherGameIsNot()
     {
         var game = new TestGame(GameId.From("CreationEngine.SkyrimSE"), NexusModsGameId.From(1704));
