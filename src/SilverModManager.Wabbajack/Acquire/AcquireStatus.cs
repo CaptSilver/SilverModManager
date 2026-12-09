@@ -8,9 +8,11 @@ public sealed record DownloadFailure(string Archive, string Reason);
 /// <summary>
 /// How the latest run of the acquirer is going. The byte count only covers archives that finished: the acquirer does
 /// not see how far a transfer in flight has got, so the speed is the average since the run began.
+/// <see cref="Waiting"/> outlives the plan's rows, which the acquirer drops when no page shows them.
 /// </summary>
+/// <param name="Waiting">How the list's archives stand: from the live rows while they are kept, else as they stood when they were dropped.</param>
 public sealed record AcquireStatus(
-    LibraryFileId? Modlist, bool IsRunning, int Finished, int Total, long BytesFetched, TimeSpan Elapsed, IReadOnlyList<DownloadFailure> Failures)
+    LibraryFileId? Modlist, bool IsRunning, int Finished, int Total, long BytesFetched, TimeSpan Elapsed, IReadOnlyList<DownloadFailure> Failures, PlanCounts Waiting = default)
 {
     /// <summary>How many failures a status holds; older ones drop out.</summary>
     public const int FailuresKept = 5;
@@ -31,4 +33,6 @@ public readonly record struct PlanCounts(int Have, int Automatic, int Browser, i
         plan.Rows.Count(row => row.State == ArchiveState.Automatic),
         plan.Rows.Count(row => row.State == ArchiveState.Browser),
         plan.Rows.Count(row => row.State is ArchiveState.Manual or ArchiveState.Unsupported or ArchiveState.GameFileVersion));
+
+    public int Total => Have + Automatic + Browser + Manual;
 }

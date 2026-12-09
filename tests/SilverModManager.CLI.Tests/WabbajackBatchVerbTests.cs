@@ -41,8 +41,10 @@ public class WabbajackBatchVerbTests(IServiceProvider provider)
             "Fallout list" => Fallout,
             var other => throw new ModlistNotKnownException($"'{other}' is not a modlist the app knows."),
         });
-        Acquirer.Status.Returns(status);
-        Acquirer.Plan.Returns(plan ?? new ArchivePlan([]));
+        // The acquirer folds the plan it shows into its status; the double does the same so a test can arrange either.
+        var shown = plan ?? new ArchivePlan([]);
+        Acquirer.Status.Returns(status is not null && status.Modlist == shown.Modlist && shown.Rows.Count > 0 ? status with { Waiting = PlanCounts.Of(shown) } : status);
+        Acquirer.Plan.Returns(shown);
         Acquirer.Run(Arg.Any<ArchivePlan>(), Arg.Any<IProgress<AcquireProgress>?>(), Arg.Any<CancellationToken>()).Returns(new TaskCompletionSource().Task);
         Planner.BuildPlan(Arg.Any<LibraryFileId>(), Arg.Any<SilverModManager.Sdk.Loadouts.LoadoutId?>(), Arg.Any<IProgress<PlanProgress>?>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(new PlannedModlist(MixedPlan() with { Modlist = call.Arg<LibraryFileId>() }, null, null)));
@@ -208,6 +210,25 @@ public class WabbajackBatchVerbTests(IServiceProvider provider)
         lines.Should().Contain("Waiting on the browser: 1");
         lines.Should().Contain("Waiting on you (by hand): 1");
         lines.Should().Contain("  bad.7z: connection reset").And.Contain("  worse.7z: hash mismatch");
+    }
+
+    [Fact]
+    public async Task StatusOfAnEndedBatchStillReportsWhatWaitsAndSaysNothingRuns()
+    {
+        var waiting = new PlanCounts(Have: 3, Automatic: 0, Browser: 9, Manual: 0);
+        Arrange(status: new AcquireStatus(Skyrim.Id, false, 0, 0, 0, TimeSpan.Zero, [], waiting));
+
+        var (exitCode, renderer) = await Run("wabbajack", "status");
+
+        exitCode.Should().Be(0);
+        var lines = Lines(renderer);
+        lines.Should().Contain("Downloading 'Skyrim list': not running (the last batch has ended)");
+        lines.Should().Contain("Waiting on the browser: 9");
+
+        var (_, json) = await Run("wabbajack", "status", "--json");
+        var status = JsonNode.Parse(RawText(json))!.AsObject();
+        ((bool)status["running"]!).Should().BeFalse();
+        ((int)status["waitingOnBrowser"]!).Should().Be(9);
     }
 
     [Fact]

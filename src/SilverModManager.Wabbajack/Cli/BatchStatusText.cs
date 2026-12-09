@@ -7,8 +7,8 @@ namespace SilverModManager.Wabbajack.Cli;
 /// <summary>The lines <c>wabbajack status</c> and <c>wabbajack download</c> print, kept apart from the verbs so they can be tested without a renderer.</summary>
 internal static class BatchStatusText
 {
-    /// <summary>How a batch stands. <paramref name="plan"/> supplies the archives waiting on the user; it is empty once the acquirer has forgotten it.</summary>
-    public static IReadOnlyList<string> Describe(AcquireStatus status, string modlist, ArchivePlan plan)
+    /// <summary>How a batch stands. The status carries the archives waiting on the user, also after the acquirer has dropped the plan's rows.</summary>
+    public static IReadOnlyList<string> Describe(AcquireStatus status, string modlist)
     {
         List<string> lines =
         [
@@ -17,8 +17,8 @@ internal static class BatchStatusText
             Transferred(status),
         ];
 
-        var counts = PlanCounts.Of(plan);
-        if (plan.Rows.Count > 0)
+        var counts = status.Waiting;
+        if (counts.Total > 0)
         {
             lines.Add($"Waiting on the browser: {counts.Browser}");
             lines.Add($"Waiting on you (by hand): {counts.Manual}");

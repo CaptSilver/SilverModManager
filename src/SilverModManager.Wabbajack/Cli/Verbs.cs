@@ -166,17 +166,16 @@ public static class Verbs
         }
 
         var name = catalog.List().FirstOrDefault(m => m.Id == status.Modlist)?.Name ?? "a modlist";
-        var plan = acquirer.Plan.Modlist == status.Modlist ? acquirer.Plan : new ArchivePlan([]);
         if (json)
         {
-            var counts = PlanCounts.Of(plan);
+            var counts = status.Waiting;
             var batch = new BatchStatus(status.IsRunning, name, status.Finished, status.Total, status.BytesFetched, status.BytesPerSecond,
                 counts.Browser, counts.Manual, status.Failures.Select(f => new BatchFailure(f.Archive, f.Reason)).ToArray());
             await renderer.TextLine(JsonSerializer.Serialize(batch, CliJson.Options));
             return 0;
         }
 
-        foreach (var line in BatchStatusText.Describe(status, name, plan)) await renderer.TextLine("{0}", line);
+        foreach (var line in BatchStatusText.Describe(status, name)) await renderer.TextLine("{0}", line);
         return 0;
     }
 

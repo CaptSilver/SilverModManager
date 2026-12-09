@@ -57,6 +57,8 @@ public sealed class ArchiveAcquirer(
         public bool IsRunning = true;
         public long? Ended;
         public readonly List<DownloadFailure> Failures = [];
+        /// <summary>How the plan stood when its rows were dropped, so a finished batch still says what waits on the user.</summary>
+        public PlanCounts Dropped;
     }
 
     public event Action<ArchivePlan>? PlanChanged;
@@ -74,7 +76,8 @@ public sealed class ArchiveAcquirer(
     private AcquireStatus Snapshot(RunState state) => new(
         state.Modlist, state.IsRunning, state.Finished, state.Total, state.Bytes,
         time.GetElapsedTime(state.Started, state.Ended ?? time.GetTimestamp()),
-        state.Failures.TakeLast(AcquireStatus.FailuresKept).ToArray());
+        state.Failures.TakeLast(AcquireStatus.FailuresKept).ToArray(),
+        _rows.Length > 0 && _modlist == state.Modlist ? PlanCounts.Of(new ArchivePlan(_rows)) : state.Dropped);
 
     /// <summary>
     /// Hands an event to each listener on its own, so one that throws (a page touching its UI from the wrong thread,
@@ -435,6 +438,7 @@ public sealed class ArchiveAcquirer(
 
             StopWatching();
             var dropped = _rows.Length > 0;
+            if (dropped && _state is { } state && state.Modlist == _modlist) state.Dropped = PlanCounts.Of(new ArchivePlan(_rows));
             _rows = [];
             return dropped;
         }

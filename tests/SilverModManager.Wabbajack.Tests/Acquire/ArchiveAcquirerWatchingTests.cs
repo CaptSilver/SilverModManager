@@ -191,6 +191,17 @@ public class ArchiveAcquirerWatchingTests : IDisposable
     }
 
     [Fact]
+    public async Task AStatusAfterTheRowsAreForgottenStillCountsWhatWasWaiting()
+    {
+        // The status verb and tool read this once nothing is running; the dropped rows must not read as "nothing waits".
+        await _acquirer.Run(new ArchivePlan([BrowserRow(1), BrowserRow(3), ManualRow(2)]), null, CancellationToken.None);
+
+        _acquirer.Plan.Rows.Should().BeEmpty();
+        _acquirer.Status.Should().Match<AcquireStatus>(s => !s.IsRunning && s.Total == 0);
+        _acquirer.Status!.Waiting.Should().Be(new PlanCounts(0, 0, 2, 1));
+    }
+
+    [Fact]
     public async Task ARunThatEndsWhileAPageIsShowingKeepsItsRows()
     {
         using var page = _acquirer.Attach();
