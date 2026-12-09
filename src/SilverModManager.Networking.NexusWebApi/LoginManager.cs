@@ -100,17 +100,22 @@ public sealed class LoginManager : IDisposable, ILoginManager
                     {
                         userInfo = await Verify(cancellationToken);
                     }
-                    catch (Exception e) when (e is not OperationCanceledException)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        // A pasted key can be wrong. That is not an unhandled error in a subscriber.
-                        _logger.LogWarning(e, "Unable to verify the stored credentials");
-                        userInfo = null;
+                        // The subscription itself ended; nothing left to check.
+                        return;
+                    }
+                    catch (Exception e)
+                    {
+                        // An HttpClient timeout also arrives as a cancellation. A failed check says nothing about
+                        // the account, so it is not published as signed out; the next refresh tries again.
+                        _logger.LogWarning(e, "Unable to verify the stored credentials (status {Status})", StatusOf(e));
+                        return;
                     }
 
-                    // A key verified while this check was in flight is newer than its result.
-                    userInfo = _cachedUserInfo.Get() ?? userInfo;
-                    _cachedUserInfo.Store(userInfo);
-                    _userInfo.OnNext(userInfo);
+                    // An account found is published by Verify. Only "no account" is left to report, unless a key
+                    // verified while this check was in flight already filled the cache.
+                    if (userInfo is null && _cachedUserInfo.Get() is null) _userInfo.OnNext(value: null);
                 }
             }, awaitOperation: AwaitOperation.Sequential, configureAwait: false);
 
@@ -139,7 +144,7 @@ public sealed class LoginManager : IDisposable, ILoginManager
         }
     }
 
-    private CachedObject<UserInfo> _cachedUserInfo = new(TimeSpan.FromMinutes(CacheExpiryMinutes));
+    private readonly CachedObject<UserInfo> _cachedUserInfo = new(TimeSpan.FromMinutes(CacheExpiryMinutes));
     private readonly SemaphoreSlim _verifySemaphore = new(initialCount: 1, maxCount: 1);
     private readonly object _apiKeyLoginLock = new();
     private Task? _apiKeyLogin;
@@ -151,9 +156,22 @@ public sealed class LoginManager : IDisposable, ILoginManager
         var cachedValue = _cachedUserInfo.Get();
         if (cachedValue is not null) return cachedValue;
 
+        return await FetchUserInfo(cancellationToken, forceFetch: false);
+    }
+
+    /// <summary>
+    /// Asks Nexus Mods who is signed in and, when it answers with an account, replaces the cache and publishes it.
+    /// A failed request throws and leaves the cache as it was. <paramref name="forceFetch"/> skips the cached value
+    /// without evicting it, so readers keep the old account while the request runs.
+    /// </summary>
+    private async ValueTask<UserInfo?> FetchUserInfo(CancellationToken cancellationToken, bool forceFetch)
+    {
         using var _ = await _verifySemaphore.WaitAsyncDisposable(cancellationToken);
-        cachedValue = _cachedUserInfo.Get();
-        if (cachedValue is not null) return cachedValue;
+        if (!forceFetch)
+        {
+            var cachedValue = _cachedUserInfo.Get();
+            if (cachedValue is not null) return cachedValue;
+        }
 
         // The check can take a while. If the account changes meanwhile (sign-in, sign-out), what it found belongs
         // to the old credential and must not be published over the new state, so it is dropped and asked again.
@@ -171,9 +189,13 @@ public sealed class LoginManager : IDisposable, ILoginManager
                 continue;
             }
 
-            _cachedUserInfo.Store(userInfo);
+            // No account (no credential route) must not wipe a user cached from another credential.
+            if (userInfo is null) return null;
 
-            if (userInfo is not null) await AddUserToDb(userInfo);
+            _cachedUserInfo.Store(userInfo);
+            _logger.LogDebug("Cached the Nexus account {Name} ({Role})", userInfo.Name, userInfo.UserRole);
+            await AddUserToDb(userInfo);
+            _userInfo.OnNext(userInfo);
             return userInfo;
         }
 
@@ -194,65 +216,56 @@ public sealed class LoginManager : IDisposable, ILoginManager
     {
         const int maxRetries = MaxRefreshRetries;
         var delay = TimeSpan.FromSeconds(InitialRetryDelaySeconds);
-        
+
         for (var attempt = 0; attempt < maxRetries; attempt++)
         {
             try
             {
-                var version = Volatile.Read(ref _accountVersion);
+                // The cached account stays in place until the new one arrives, so IsPremium keeps reading it
+                // while the request runs and after a failed one.
+                var userInfo = await FetchUserInfo(cancellationToken, forceFetch: true);
 
-                // Force cache eviction to trigger a fresh API call
-                _cachedUserInfo.Evict();
-                var userInfo = await Verify(cancellationToken);
-
-                if (userInfo is null) 
-                    continue;
-
-                // Publish under the same lock a sign-in takes, and only if no sign-in or sign-out happened since
-                // this refresh started; otherwise the old account's info would replace the new one.
-                using (await _verifySemaphore.WaitAsyncDisposable(cancellationToken))
-                {
-                    if (version != Volatile.Read(ref _accountVersion))
-                    {
-                        _logger.LogDebug("Dropping a user info refresh that was overtaken by a sign-in or sign-out");
-                        return;
-                    }
-
-                    _cachedUserInfo.Store(userInfo);
-                    _userInfo.OnNext(userInfo);
-                }
-
-                return; // Success, exit retry loop
+                if (userInfo is null)
+                    _logger.LogDebug("No Nexus account to refresh; keeping the cached user info");
+                return;
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Cancellation requested, exit gracefully
                 return;
             }
-            catch (Exception ex) when (attempt < maxRetries - 1)
+            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                _logger.LogWarning(ex, "Error refreshing user info, attempt {Attempt}/{MaxAttempts}", 
-                    attempt + 1, maxRetries);
-                
-                // Exponential backoff for all retryable exceptions
-                // Base delay: 3s, multiplied by 2^attempt
-                // Attempt 0: 3s, Attempt 1: 6s, Attempt 2: 12s
-                // Total delay if all retries fail: 21 seconds
+                // A definite answer, not a transient failure; asking again only adds traffic.
+                _logger.LogWarning("Nexus Mods rejected the stored credential (status {Status}); not retrying", StatusOf(ex));
+                return;
+            }
+            catch (Exception ex)
+            {
+                // An HttpClient timeout lands here too: it is a failed request, not a cancellation.
+                _logger.LogWarning(ex, "Error refreshing user info, attempt {Attempt}/{MaxAttempts} (status {Status})",
+                    attempt + 1, maxRetries, StatusOf(ex));
+
+                if (attempt == maxRetries - 1) break;
+
+                // Exponential backoff: 3s, then 6s.
                 var exponentialDelay = TimeSpan.FromMilliseconds(
                     delay.TotalMilliseconds * Math.Pow(2, attempt));
                 await Task.Delay(exponentialDelay, cancellationToken);
             }
         }
-        
+
         _logger.LogWarning("Failed to refresh user info after {MaxAttempts} attempts", maxRetries);
     }
+
+    private static string StatusOf(Exception e) => e is HttpRequestException { StatusCode: { } status } ? ((int)status).ToString() : "none";
 
     private async Task TryRefreshUserInfoSafely(CancellationToken cancellationToken, string context)
     {
         try
         {
-            // Only refresh if we have a cached value (user is logged in)
-            if (_cachedUserInfo.Get() is not null)
+            // A credential is enough: a failed start-up check leaves the cache empty, and only a refresh fills it again.
+            if (_credentials.HasCredential.CurrentValue)
                 await RefreshUserInfoWithRetry(cancellationToken);
         }
         catch (Exception ex)

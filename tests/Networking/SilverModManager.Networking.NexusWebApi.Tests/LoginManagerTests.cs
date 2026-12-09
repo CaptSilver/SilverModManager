@@ -66,13 +66,21 @@ public class LoginManagerTests : IAsyncLifetime
                 // The OAuth session belongs to a different account than the keys, so a test can tell
                 // which credential the signed-in user came from.
                 if (request.RequestUri!.AbsolutePath.EndsWith("/oauth/userinfo", StringComparison.Ordinal))
+                {
+                    if (_failOAuth is { } oauthFailure) return Task.FromResult(new HttpResponseMessage(oauthFailure));
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(OAuthUserJson) });
+                }
 
                 // The server rejects one specific key and never answers for another, whatever else is stored.
                 var keys = request.Headers.TryGetValues("apikey", out var values) ? values.ToArray() : [];
                 foreach (var seen in keys) _seenKeys.Add(seen);
                 if (_holdValidate is { } hold && keys.Contains("held-key")) return HeldValidate(hold);
-                if (keys.Contains("slow-key")) return Task.FromException<HttpResponseMessage>(new TaskCanceledException("The request timed out"));
+                if (keys.Contains("slow-key")) return TimedOut(_holdTimeout);
+                if (_failValidate is { } failure)
+                {
+                    Interlocked.Increment(ref _failedValidations);
+                    return Task.FromResult(new HttpResponseMessage(failure));
+                }
                 var rejected = keys.Contains("wrong-key");
                 return Task.FromResult(new HttpResponseMessage(rejected ? HttpStatusCode.Unauthorized : validateStatus) { Content = new StringContent(ValidateJson) });
             });
@@ -85,12 +93,27 @@ public class LoginManagerTests : IAsyncLifetime
         return loginManager;
     }
 
-    // Completes when a refresh reports that it ended without publishing a user (dropped it, or gave up), so a test waits for that instead of sleeping.
-    private readonly SignalLogger<LoginManager> _managerLog = new("Dropping a user info refresh", "Failed to refresh user info after");
+    // Completes when a check or refresh reports that it ended without publishing a user (dropped it, or gave up), so a test waits for that instead of sleeping.
+    private readonly SignalLogger<LoginManager> _managerLog = new("Discarding a user check that finished", "Failed to refresh user info after", "Unable to verify the stored credentials");
 
     private sealed class SignalLogger<T>(params string[] markers) : Microsoft.Extensions.Logging.ILogger<T>
     {
         public TaskCompletionSource Seen { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly List<string> _messages = [];
+        private readonly List<(string Marker, TaskCompletionSource Done)> _waiters = [];
+
+        // Completes when a message containing the marker has been logged, now or later.
+        public Task WhenLogged(string marker)
+        {
+            lock (_messages)
+            {
+                if (_messages.Any(m => m.Contains(marker, StringComparison.Ordinal))) return Task.CompletedTask;
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((marker, done));
+                return done.Task;
+            }
+        }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
@@ -98,8 +121,32 @@ public class LoginManagerTests : IAsyncLifetime
         public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             var message = formatter(state, exception);
+            lock (_messages)
+            {
+                _messages.Add(message);
+                foreach (var (marker, done) in _waiters.ToArray())
+                    if (message.Contains(marker, StringComparison.Ordinal)) done.TrySetResult();
+            }
             if (markers.Any(marker => message.Contains(marker, StringComparison.Ordinal))) Seen.TrySetResult();
         }
+    }
+
+    // While set, every check against Nexus Mods answers with this status.
+    private HttpStatusCode? _failValidate;
+
+    // While set, every check against the OAuth user endpoint answers with this status.
+    private HttpStatusCode? _failOAuth;
+
+    // Checks answered with _failValidate so far.
+    private int _failedValidations;
+
+    // When set, a check of "slow-key" waits for it before timing out.
+    private volatile Task? _holdTimeout;
+
+    private static async Task<HttpResponseMessage> TimedOut(Task? hold)
+    {
+        if (hold is not null) await hold;
+        throw new TaskCanceledException("The request timed out");
     }
 
     // While set, a check of "held-key" against Nexus Mods stops until the task completes.
@@ -133,6 +180,109 @@ public class LoginManagerTests : IAsyncLifetime
 
         loginManager.UserInfo.Should().BeNull();
         (await loginManager.GetIsUserLoggedInAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task TheCachedUserStaysReadableWhileARefreshIsInFlight()
+    {
+        await AuthTestSupport.StoreKey(_store, "held-key");
+        using var loginManager = CreateLoginManager();
+        await NextUser(loginManager);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _holdValidate = release.Task;
+        var focus = new Subject<bool>();
+        using var refresh = loginManager.RefreshOnObservable(focus);
+        focus.OnNext(true);
+        await _validateArrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        try { loginManager.UserInfo.Should().NotBeNull("IsPremium reads this while the request runs"); }
+        finally { release.SetResult(); }
+    }
+
+    [Fact]
+    public async Task AFailedStartupCheckRecoversOnTheNextRefresh()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.InternalServerError;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        loginManager.UserInfo.Should().BeNull();
+
+        _failValidate = null;
+        var focus = new Subject<bool>();
+        using var refresh = loginManager.RefreshOnObservable(focus);
+        var signedIn = NextUser(loginManager);
+        focus.OnNext(true);
+
+        (await signedIn).Name.Should().Be("silver");
+        loginManager.UserInfo.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task AStartupCheckThatTimesOutIsLoggedAndNotPublishedAsSignedOut()
+    {
+        await AuthTestSupport.StoreKey(_store, "slow-key");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _holdTimeout = release.Task;
+        using var loginManager = CreateLoginManager();
+        // Subscribed before the check ends, so a signed-out publication would arrive as a second value.
+        var published = new List<UserInfo?>();
+        using var subscription = loginManager.UserInfoObservable.Subscribe(info => { lock (published) published.Add(info); });
+
+        release.SetResult();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Yield();
+
+        lock (published) published.Should().ContainSingle("only the value held at subscription, no signed-out publication").Which.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ARefreshThatTheServerRejectsIsNotRetried()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.Unauthorized;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+        var before = Volatile.Read(ref _failedValidations);
+
+        var focus = new Subject<bool>();
+        using var refresh = loginManager.RefreshOnObservable(focus);
+        focus.OnNext(true);
+        await _managerLog.WhenLogged("not retrying").WaitAsync(TimeSpan.FromSeconds(10));
+
+        (Volatile.Read(ref _failedValidations) - before).Should().Be(1, "a 401 is a definite answer");
+    }
+
+    [Fact]
+    public async Task AnOAuthRefreshThatFailsKeepsTheCachedUserAndIsLoggedWithItsStatus()
+    {
+        await AuthTestSupport.StoreToken(_store, "stored-access", TimeSpan.FromHours(1));
+        using var loginManager = CreateLoginManager();
+        (await NextUser(loginManager)).Name.Should().Be("oauth-user");
+
+        _failOAuth = HttpStatusCode.Unauthorized;
+        var focus = new Subject<bool>();
+        using var refresh = loginManager.RefreshOnObservable(focus);
+        focus.OnNext(true);
+        await _managerLog.WhenLogged("rejected the stored credential").WaitAsync(TimeSpan.FromSeconds(10));
+
+        loginManager.UserInfo.Should().NotBeNull("a failed request says nothing about the account");
+    }
+
+    [Fact]
+    public async Task AUserCheckThatSucceedsAfterAFailedStartupIsPublished()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.TooManyRequests;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        _failValidate = null;
+        var signedIn = NextUser(loginManager);
+        (await loginManager.GetUserInfoAsync(CancellationToken.None)).Should().NotBeNull();
+
+        (await signedIn).Name.Should().Be("silver");
     }
 
     /// <summary>

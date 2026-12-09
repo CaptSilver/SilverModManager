@@ -108,17 +108,10 @@ public class OAuth2MessageFactory : BaseHttpMessageFactory, IAuthenticatingMessa
     /// <inheritdoc/>
     public async ValueTask<UserInfo?> Verify(INexusApiClient nexusApiNexusApiClient, CancellationToken cancel)
     {
-        OAuthUserInfo oAuthUserInfo;
-        try
-        {
-            var res = await nexusApiNexusApiClient.GetOAuthUserInfo(cancellationToken: cancel);
-            oAuthUserInfo = res.Data;
-        }
-        catch (Exception e)
-        {
-            _logger.LogError(e, "Exception while fetching OAuth user info");
-            return null;
-        }
+        // A failed request propagates, like the API-key route: callers must tell "Nexus Mods did not answer" from
+        // "no account" to decide whether to retry and whether to publish a signed-out state.
+        var res = await nexusApiNexusApiClient.GetOAuthUserInfo(cancellationToken: cancel);
+        var oAuthUserInfo = res.Data;
 
         return new UserInfo
         {
