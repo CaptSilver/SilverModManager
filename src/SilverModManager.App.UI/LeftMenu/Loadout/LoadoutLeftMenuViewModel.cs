@@ -212,6 +212,7 @@ public partial class LoadoutLeftMenuViewModel : AViewModel<ILoadoutLeftMenuViewM
 
         this.WhenActivated(disposable =>
             {
+                using var timing = UiTiming.Measure("activate", typeof(LoadoutLeftMenuViewModel));
                 // External Changes
                 conn.ObserveDatoms(LoadoutOverridesGroup.OverridesFor, loadoutContext.LoadoutId)
                     .AsEntityIds()

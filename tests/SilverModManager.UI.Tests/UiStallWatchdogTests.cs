@@ -205,6 +205,88 @@ public class UiStallWatchdogTests
     }
 
     [Fact]
+    public void SampleNow_IncludesTheSlowestRecentTimedItem()
+    {
+        var jobs = Substitute.For<IJobMonitor>();
+        jobs.Jobs.Returns(new ReadOnlyObservableCollection<IJob>(new ObservableCollection<IJob>()));
+        var logger = Substitute.For<Microsoft.Extensions.Logging.ILogger>();
+        logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Trace).Returns(true);
+        UiTiming.Reset();
+        UiTiming.Configure(logger);
+        try
+        {
+            UiTiming.Record("view LoadoutLeftMenuViewModel", TimeSpan.FromMilliseconds(900));
+            UiTiming.Record("activate LoadoutLeftMenu", TimeSpan.FromMilliseconds(120));
+
+            var fingerprint = UiStallWatchdog.SampleNow(TimeSpan.Zero, 0, jobs);
+
+            fingerprint.SlowestWork.Should().Be("view LoadoutLeftMenuViewModel");
+            fingerprint.SlowestWorkDuration.Should().Be(TimeSpan.FromMilliseconds(900));
+        }
+        finally
+        {
+            UiTiming.Reset();
+        }
+    }
+
+    [Fact]
+    public void SampleNow_NamesOnlyWorkThatEndedAfterTheProbeWasPosted()
+    {
+        var jobs = Substitute.For<IJobMonitor>();
+        jobs.Jobs.Returns(new ReadOnlyObservableCollection<IJob>(new ObservableCollection<IJob>()));
+        var logger = Substitute.For<Microsoft.Extensions.Logging.ILogger>();
+        logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Trace).Returns(true);
+        UiTiming.Reset();
+        UiTiming.Configure(logger);
+        try
+        {
+            UiTiming.Record("finished before the stall", TimeSpan.FromMilliseconds(900));
+            Thread.Sleep(30);
+            var postedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            UiTiming.Record("inside the stall", TimeSpan.FromMilliseconds(120));
+
+            var fingerprint = UiStallWatchdog.SampleNow(TimeSpan.Zero, 0, jobs, postedAt);
+
+            fingerprint.SlowestWork.Should().Be("inside the stall");
+        }
+        finally
+        {
+            UiTiming.Reset();
+        }
+    }
+
+    [Fact]
+    public void StallLine_NamesTheSlowestTimedItem()
+    {
+        var lines = new List<string>();
+        var logger = new LineLogger(lines);
+        var stall = FakeSample() with { Late = TimeSpan.FromSeconds(4), SlowestWork = "view LoadoutLeftMenuViewModel", SlowestWorkDuration = TimeSpan.FromMilliseconds(900) };
+
+        UiStallWatchdog.Log(logger, stall);
+
+        lines.Should().ContainSingle().Which.Should().Contain("view LoadoutLeftMenuViewModel").And.Contain("900");
+    }
+
+    [Fact]
+    public void StallLine_SaysNoneWhenNothingWasTimed()
+    {
+        var lines = new List<string>();
+
+        UiStallWatchdog.Log(new LineLogger(lines), FakeSample());
+
+        lines.Should().ContainSingle().Which.Should().Contain("slowest timed work none");
+    }
+
+    private sealed class LineLogger(List<string> lines) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => lines.Add(formatter(state, exception));
+    }
+
+    [Fact]
     public void SampleNow_CountsOnlyRunningJobs()
     {
         var running = Substitute.For<IJob>();

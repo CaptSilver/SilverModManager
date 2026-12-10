@@ -16,6 +16,9 @@ public sealed class UiStallWatchdog : IDisposable
     private static readonly TimeSpan DefaultInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan DefaultThreshold = TimeSpan.FromMilliseconds(250);
 
+    // Used when the sampler does not know when the probe was posted.
+    private static readonly TimeSpan DefaultSlowestWorkWindow = TimeSpan.FromSeconds(30);
+
     private readonly Func<Task> _probe;
     private readonly Func<StallFingerprint> _sample;
     private readonly TimeSpan _interval;
@@ -30,11 +33,12 @@ public sealed class UiStallWatchdog : IDisposable
     // Set by the loop just before each probe is posted; the sampler reports deltas from them.
     private TimeSpan _gcPauseAtPost;
     private int _gen2AtPost;
+    private long _postedAt;
 
     public UiStallWatchdog(ILogger<UiStallWatchdog> logger, IJobMonitor jobs)
     {
         _probe = () => Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Input).GetTask();
-        _sample = () => SampleNow(_gcPauseAtPost, _gen2AtPost, jobs);
+        _sample = () => SampleNow(_gcPauseAtPost, _gen2AtPost, jobs, _postedAt);
         _interval = DefaultInterval;
         _threshold = DefaultThreshold;
         _onStall = stall => Log(logger, stall);
@@ -63,10 +67,13 @@ public sealed class UiStallWatchdog : IDisposable
         if (Interlocked.Exchange(ref _started, 1) == 0) _thread.Start();
     }
 
-    internal static StallFingerprint SampleNow(TimeSpan gcPauseAtPost, int gen2AtPost, IJobMonitor jobs)
+    internal static StallFingerprint SampleNow(TimeSpan gcPauseAtPost, int gen2AtPost, IJobMonitor jobs, long? probePostedAt = null)
     {
         var operation = UiOperation.Current;
         var running = CountRunning(jobs);
+        // Only work that ended after the probe was posted can have held the thread up; older items would be named
+        // for a stall they did not cause.
+        var slowest = UiTiming.Slowest(probePostedAt is { } posted ? Stopwatch.GetElapsedTime(posted) : DefaultSlowestWorkWindow);
 
         return new StallFingerprint(
             Late: TimeSpan.Zero,
@@ -77,7 +84,9 @@ public sealed class UiStallWatchdog : IDisposable
             PendingWorkItems: ThreadPool.PendingWorkItemCount,
             RunningJobs: running,
             UiOperation: operation?.Name,
-            UiOperationAge: operation is { } op ? Stopwatch.GetElapsedTime(op.StartedAt) : null);
+            UiOperationAge: operation is { } op ? Stopwatch.GetElapsedTime(op.StartedAt) : null,
+            SlowestWork: slowest?.Name,
+            SlowestWorkDuration: slowest?.Duration);
     }
 
     /// <summary>
@@ -136,6 +145,7 @@ public sealed class UiStallWatchdog : IDisposable
         _gcPauseAtPost = GC.GetTotalPauseDuration();
         _gen2AtPost = GC.CollectionCount(2);
         var started = Stopwatch.GetTimestamp();
+        _postedAt = started;
         var probe = _probe();
 
         if (!Wait(probe, _threshold, token))
@@ -161,14 +171,15 @@ public sealed class UiStallWatchdog : IDisposable
         }
     }
 
-    private static void Log(ILogger logger, StallFingerprint s)
+    internal static void Log(ILogger logger, StallFingerprint s)
     {
         if (s.StillPending)
         {
             logger.LogWarning(
-                "UI thread has not answered for {Late} ms (GC pause {GcPause} ms, {Gen2} gen2 collections, pool {PoolThreads} threads / {Pending} pending, {Jobs} jobs running, UI operation {Operation} for {Age} ms)",
+                "UI thread has not answered for {Late} ms (GC pause {GcPause} ms, {Gen2} gen2 collections, pool {PoolThreads} threads / {Pending} pending, {Jobs} jobs running, UI operation {Operation} for {Age} ms, slowest timed work {SlowestWork} {SlowestWorkMs} ms)",
                 (long)s.Late.TotalMilliseconds, (long)s.GcPause.TotalMilliseconds, s.Gen2Collections, s.PoolThreads, s.PendingWorkItems, s.RunningJobs,
-                s.UiOperation ?? "none", s.UiOperationAge is { } age ? (long)age.TotalMilliseconds : 0);
+                s.UiOperation ?? "none", s.UiOperationAge is { } age ? (long)age.TotalMilliseconds : 0,
+                s.SlowestWork ?? "none", s.SlowestWorkDuration is { } worked ? (long)worked.TotalMilliseconds : 0);
         }
         else
         {

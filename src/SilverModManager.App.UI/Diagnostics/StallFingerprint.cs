@@ -12,6 +12,8 @@ namespace SilverModManager.App.UI.Diagnostics;
 /// <param name="RunningJobs">Jobs in the running state at the sample.</param>
 /// <param name="UiOperation">The operation the UI thread entered last, if any.</param>
 /// <param name="UiOperationAge">How long ago that operation was entered.</param>
+/// <param name="SlowestWork">The slowest recently timed piece of UI work, when Trace timing is on.</param>
+/// <param name="SlowestWorkDuration">How long that work took.</param>
 public sealed record StallFingerprint(
     TimeSpan Late,
     bool StillPending,
@@ -21,4 +23,6 @@ public sealed record StallFingerprint(
     long PendingWorkItems,
     int RunningJobs,
     string? UiOperation,
-    TimeSpan? UiOperationAge);
+    TimeSpan? UiOperationAge,
+    string? SlowestWork = null,
+    TimeSpan? SlowestWorkDuration = null);

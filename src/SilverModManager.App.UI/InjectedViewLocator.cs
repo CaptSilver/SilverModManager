@@ -28,6 +28,7 @@ public class InjectedViewLocator : IViewLocator
             return null;
 
         _logger.FindingView(viewModel.GetType().FullName ?? viewModel.GetType().ToString());
+        using var timing = UiTiming.Measure("view", viewModel.GetType());
         try
         {
             if (viewModel is IViewModel vm)

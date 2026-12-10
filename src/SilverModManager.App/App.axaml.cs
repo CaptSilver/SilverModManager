@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -14,6 +15,7 @@ using SilverModManager.App.UI.Settings;
 using SilverModManager.App.UI.Windows;
 using SilverModManager.Sdk;
 using SilverModManager.Sdk.Settings;
+using SilverModManager.UI.Sdk;
 using ReactiveUI;
 using Splat;
 using Splat.Microsoft.Extensions.Logging;
@@ -66,8 +68,36 @@ public class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var reactiveWindow = _provider.GetRequiredService<MainWindow>();
-            reactiveWindow.ViewModel = _provider.GetRequiredService<MainWindowViewModel>();
+            // Timing records only while the logger has Trace enabled (Developer tools > Minimum logging level, then restart).
+            UiTiming.Configure(loggerFactory.CreateLogger("UiTiming"));
+
+            // Started before the window and view models are built, so a stall in their constructors is reported too.
+            var watchdog = _provider.GetRequiredService<UiStallWatchdog>();
+            watchdog.Start();
+
+            MainWindow reactiveWindow;
+            using (UiTiming.Measure("construct", typeof(MainWindow)))
+            {
+                reactiveWindow = _provider.GetRequiredService<MainWindow>();
+            }
+
+            using (UiTiming.Measure("construct", typeof(MainWindowViewModel)))
+            {
+                reactiveWindow.ViewModel = _provider.GetRequiredService<MainWindowViewModel>();
+            }
+
+            // The first show and layout pass runs after this method returns. They are milestones, not timed work: each
+            // contains the view construction timed inside it. Measured from the end of construction so they do not
+            // repeat the construct timings above.
+            var constructed = Stopwatch.GetTimestamp();
+            EventHandler? onOpened = null;
+            onOpened = (_, _) =>
+            {
+                reactiveWindow.Opened -= onOpened;
+                UiTiming.Milestone("first show", Stopwatch.GetElapsedTime(constructed));
+            };
+            reactiveWindow.Opened += onOpened;
+            Dispatcher.UIThread.Post(() => UiTiming.Milestone("first idle", Stopwatch.GetElapsedTime(constructed)), DispatcherPriority.Background);
             desktop.MainWindow = reactiveWindow;
             _provider.GetService<DesktopShutdownOnHostStop>()?.Attach(desktop);
             if (_provider.GetService<ShutdownExplainer>() is { } explainer)
@@ -77,9 +107,6 @@ public class App : Application
                 explainer.Watch(reactiveWindow, _provider.GetRequiredService<HeldMounts>(),
                     message => errors.Report(new MountedGameException(message), "closing the window"));
             }
-
-            var watchdog = _provider.GetRequiredService<UiStallWatchdog>();
-            watchdog.Start();
 
             // Exit runs before the dispatcher stops, which is the last point where a dropped
             // D-Bus connection can still report to the UI context without aborting the process.
