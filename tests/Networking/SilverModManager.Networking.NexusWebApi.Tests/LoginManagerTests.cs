@@ -23,6 +23,7 @@ public class LoginManagerTests : IAsyncLifetime
 
     private readonly IConnection _conn;
     private readonly IJobMonitor _jobMonitor;
+    private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _time = new();
     private readonly InMemorySecretStore _store = new();
     private readonly List<IDisposable> _disposables = [];
     private NexusCredentialCache? _cacheInstance;
@@ -54,7 +55,7 @@ public class LoginManagerTests : IAsyncLifetime
         Environment.SetEnvironmentVariable(NexusSecretKeys.ApiKeyEnvironmentVariable, _savedEnvironmentKey);
     }
 
-    private LoginManager CreateLoginManager(IApiKeyPrompt? prompt = null, string oauthClientId = "", HttpStatusCode validateStatus = HttpStatusCode.OK, NexusCredentialCache? cache = null)
+    private LoginManager CreateLoginManager(IApiKeyPrompt? prompt = null, string oauthClientId = "", HttpStatusCode validateStatus = HttpStatusCode.OK, NexusCredentialCache? cache = null, IConnection? conn = null)
     {
         cache ??= _cache;
         var rest = Substitute.ForPartsOf<MockHttpMessageHandler>();
@@ -88,7 +89,7 @@ public class LoginManagerTests : IAsyncLifetime
         var oauth = AuthTestSupport.CreateOAuth(_jobMonitor, new MockHttpMessageHandler(), oauthClientId);
         var router = AuthTestSupport.CreateRouter(cache, oauth);
         var apiClient = new NexusApiClient(NullLogger<NexusApiClient>.Instance, router, new HttpClient(rest), Substitute.For<IGraphQlClient>());
-        var loginManager = new LoginManager(_conn, apiClient, router, oauth, cache, prompt ?? Substitute.For<IApiKeyPrompt>(), _managerLog);
+        var loginManager = new LoginManager(conn ?? _conn, apiClient, router, oauth, cache, prompt ?? Substitute.For<IApiKeyPrompt>(), _time, _managerLog);
         _disposables.Add(loginManager);
         return loginManager;
     }
@@ -283,6 +284,100 @@ public class LoginManagerTests : IAsyncLifetime
         (await loginManager.GetUserInfoAsync(CancellationToken.None)).Should().NotBeNull();
 
         (await signedIn).Name.Should().Be("silver");
+    }
+
+    [Fact]
+    public async Task AFailedDatabaseWriteStillPublishesTheCachedUser()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        var failing = Substitute.For<IConnection>();
+        failing.BeginTransaction().Returns(_ => throw new InvalidOperationException("the database is full"));
+        using var loginManager = CreateLoginManager(conn: failing);
+
+        var published = await NextUser(loginManager);
+
+        published.Name.Should().Be("silver");
+        loginManager.UserInfo.Should().BeEquivalentTo(published, "the cache and the published value are the same account");
+        (await loginManager.GetUserInfoAsync(CancellationToken.None)).Should().NotBeNull();
+    }
+
+    // Advances the fake clock until the task completes. Each step is a minute, longer than any retry wait, and the real
+    // pause lets the retry loop register its next wait before the clock moves again.
+    private async Task AdvanceUntil(Task done)
+    {
+        for (var step = 0; step < 300 && !done.IsCompleted; step++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
+    public async Task AStartupCheckThatFailedIsRetriedWithoutAFocusChange()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.InternalServerError;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+
+        _failValidate = null;
+        var signedIn = NextUser(loginManager);
+        await AdvanceUntil(signedIn);
+
+        (await signedIn).Name.Should().Be("silver");
+        loginManager.UserInfo.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task TheStartupRetryGivesUpAfterAFewGrowingWaits()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.InternalServerError;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+
+        var gaveUp = _managerLog.WhenLogged("Giving up on the startup check");
+        await AdvanceUntil(gaveUp);
+        await gaveUp.WaitAsync(TimeSpan.FromSeconds(10));
+        var attempts = Volatile.Read(ref _failedValidations);
+
+        _time.Advance(TimeSpan.FromHours(3));
+        await Task.Delay(100);
+
+        attempts.Should().BeGreaterThan(1, "the failed check was asked again");
+        Volatile.Read(ref _failedValidations).Should().Be(attempts, "no request after the retries ran out");
+    }
+
+    [Fact]
+    public async Task TheStartupRetryStopsWhenTheUserSignsOut()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.InternalServerError;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+        var before = Volatile.Read(ref _failedValidations);
+
+        await loginManager.Logout();
+        var stopped = _managerLog.WhenLogged("Stopped retrying the startup check");
+        await AdvanceUntil(stopped);
+        await stopped.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Volatile.Read(ref _failedValidations).Should().Be(before, "a signed-out user is not asked about again");
+    }
+
+    [Fact]
+    public async Task TheStartupRetryIsNotStartedForARejectedCredential()
+    {
+        await AuthTestSupport.StoreKey(_store, "the-key");
+        _failValidate = HttpStatusCode.Unauthorized;
+        using var loginManager = CreateLoginManager();
+        await _managerLog.WhenLogged("Unable to verify the stored credentials").WaitAsync(TimeSpan.FromSeconds(10));
+        var before = Volatile.Read(ref _failedValidations);
+
+        _time.Advance(TimeSpan.FromHours(1));
+        await Task.Delay(100);
+
+        Volatile.Read(ref _failedValidations).Should().Be(before, "a 401 is a definite answer");
     }
 
     /// <summary>

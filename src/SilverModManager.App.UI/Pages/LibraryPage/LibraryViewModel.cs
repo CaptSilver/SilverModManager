@@ -402,20 +402,24 @@ public partial class LibraryViewModel : APageViewModel<ILibraryViewModel>, ILibr
 
         // Only the updates a source will really swap in can change a collection, so only those are worth a question.
         // A source that has to ask a service for that may refuse, and then nothing has been applied yet.
-        var replaced = new List<ModUpdate>();
-        try
+        // A retry has the user's answer already, so there is nothing to ask and no reason to ask a service again.
+        if (confirmed is false)
         {
-            foreach (var (source, request) in batches)
+            var replaced = new List<ModUpdate>();
+            try
             {
-                if (await source.WillReplace(request, cancellationToken)) replaced.AddRange(request.Updates);
+                foreach (var (source, request) in batches)
+                {
+                    if (await source.WillReplace(request, cancellationToken)) replaced.AddRange(request.Updates);
+                }
             }
+            catch (UserFacingException refusal)
+            {
+                await _serviceProvider.GetRequiredService<IErrorPresenter>().Report(refusal, Language.Library_Update_Activity);
+                return;
+            }
+            if (replaced.Count > 0 && await ConfirmReplacingInSeveralCollections(replaced) is false) return;
         }
-        catch (UserFacingException refusal)
-        {
-            await _serviceProvider.GetRequiredService<IErrorPresenter>().Report(refusal, Language.Library_Update_Activity);
-            return;
-        }
-        if (replaced.Count > 0 && confirmed is false && await ConfirmReplacingInSeveralCollections(replaced) is false) return;
 
         var outcomes = new List<ModUpdateOutcome>();
         foreach (var (source, request) in batches)

@@ -94,7 +94,7 @@ internal sealed class NxmHandlerHarness(IServiceProvider host, IConnection conne
         });
 
         var login = Substitute.For<ILoginManager>();
-        login.GetIsUserLoggedInAsync(Arg.Any<CancellationToken>()).Returns(true);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<UserInfo?>(new UserInfo { UserId = UserId.From(1), Name = "silver", UserRole = UserRole.Free, AvatarUrl = null }));
 
         // NexusModsLibrary and the HttpDownloadJob it creates take their dependencies from the provider they are built with.
         var libraryServices = new ServiceCollection()

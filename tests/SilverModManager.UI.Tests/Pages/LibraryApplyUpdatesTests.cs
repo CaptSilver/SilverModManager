@@ -279,6 +279,24 @@ public class LibraryApplyUpdatesTests(IServiceProvider provider) : AUiTest(provi
     }
 
     [Fact]
+    public async Task ARetryAfterAFailedDownload_DoesNotAskTheSourceAgainWhetherItWillReplace()
+    {
+        var a = new FakeModSource("a");
+        var harness = await CreateHarness(a);
+        var whole = new FakeModUpdate(2, Source: "a");
+        var narrowed = new FakeModUpdate(1, NewestVersion: "3.0", Source: "a");
+        a.Outcome = request => request.Updates.Contains(whole)
+            ? ModUpdateOutcome.Nothing with { DownloadFailures = [new ModUpdateFailure(narrowed, "mod-3.0.zip", new HttpRequestException("offline"))] }
+            : ModUpdateOutcome.Nothing;
+        harness.Answers[Language.Library_Update_SomeDownloadsFailed_Title] = ButtonDefinitionId.Accept;
+
+        Send(harness, whole, replace: true);
+
+        await Eventually(() => a.Requests.Should().HaveCount(2));
+        a.WillReplaceCalls.Should().Be(1, "the user already agreed to the replace, so the retry has nothing to ask about");
+    }
+
+    [Fact]
     public async Task ARefusal_IsShownWithItsOwnText_AndOffersNoRetry()
     {
         var a = new FakeModSource("a");

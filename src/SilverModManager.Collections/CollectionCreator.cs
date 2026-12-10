@@ -225,6 +225,18 @@ public static class CollectionCreator
         await NexusAccountLookup.User(loginManager, cancellationToken)
         ?? throw new LoadoutVerbRefusedException("Sign in to Nexus Mods to upload a collection.", "Sign in to Nexus Mods");
 
+    /// <summary>
+    /// The database row of the signed-in account, which the manifest names as its author.
+    /// </summary>
+    /// <exception cref="LoadoutVerbRefusedException">The account has no row, as when saving it failed.</exception>
+    internal static User.ReadOnly RequireStoredUser(IDb db, UserInfo userInfo)
+    {
+        var users = User.FindByNexusId(db, userInfo.UserId.Value);
+        if (!users.TryGetFirst(out var user)) throw new LoadoutVerbRefusedException(
+            "Your Nexus Mods account has not been saved yet. Sign out of Nexus Mods and sign in again, then upload the collection.", "Sign in to Nexus Mods");
+        return user;
+    }
+
     private static async ValueTask<(IStreamFactory, TemporaryPath, CollectionRoot)> PrepareForUpload(
         IServiceProvider serviceProvider,
         CollectionGroupId groupId,
@@ -240,8 +252,7 @@ public static class CollectionCreator
 
         var userInfo = await RequireSignedIn(loginManager, cancellationToken);
 
-        var users = User.FindByNexusId(connection.Db, userInfo.UserId.Value);
-        if (!users.TryGetFirst(out var user)) throw new NotSupportedException("User has to be logged in!");
+        var user = RequireStoredUser(connection.Db, userInfo);
 
         var group = CollectionGroup.Load(connection.Db, groupId);
         Debug.Assert(group.IsValid());

@@ -23,9 +23,29 @@ internal static class NexusApiVerbs
         [Injected] NexusApiClient nexusApiClient,
         [Injected] IAuthenticatingMessageFactory messageFactory,
         [Injected] CancellationToken token)
+        => await VerifyAsync(renderer, nexusApiClient, messageFactory, token);
+
+    /// <returns>0 with the account in a table (or "&lt;Not logged in&gt;" when no credential is stored); 1 when Nexus Mods could not be asked or rejected the credential.</returns>
+    internal static async Task<int> VerifyAsync(IRenderer renderer, INexusApiClient nexusApiClient, IAuthenticatingMessageFactory messageFactory, CancellationToken token)
     {
-        var userInfo = await messageFactory.Verify(nexusApiClient, token);
-        
+        UserInfo? userInfo;
+        try
+        {
+            userInfo = await messageFactory.Verify(nexusApiClient, token);
+        }
+        catch (HttpRequestException e) when (e.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            await renderer.TextLine("Not signed in");
+            await renderer.TextLine("Nexus Mods rejected the credential");
+            return 1;
+        }
+        catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            // Not "Not logged in": the credential may be fine and the network not. A client timeout arrives as a cancellation nobody asked for.
+            await renderer.TextLine("Could not verify the credential: {0}", e.Message);
+            return 1;
+        }
+
         await renderer.Table(["Name", "Premium"],
         [
             [

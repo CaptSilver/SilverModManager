@@ -3,6 +3,7 @@ using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.App.UI.Resources;
 using SilverModManager.App.UI.Settings;
+using SilverModManager.App.UI.Windows;
 using SilverModManager.Sdk;
 using SilverModManager.UI.Sdk;
 using R3;
@@ -26,7 +27,8 @@ public class WelcomeOverlayViewModel : AOverlayViewModel<IWelcomeOverlayViewMode
     public WelcomeOverlayViewModel(
         IOSInterop osInterop,
         ILoginManager loginManager,
-        IWindowNotificationService notificationService)
+        IWindowNotificationService notificationService,
+        IErrorPresenter errorPresenter)
     {
         CommandOpenGitHub = new ReactiveCommand(_ => osInterop.OpenUri(ConstantLinks.GitHubUri));
 
@@ -39,7 +41,7 @@ public class WelcomeOverlayViewModel : AOverlayViewModel<IWelcomeOverlayViewMode
 
                 await loginManager.LoginAsync(token: cancellationToken);
                 
-                if (await loginManager.GetIsUserLoggedInAsync())
+                if (await errorPresenter.SignedInUserOrReport(loginManager, NexusAccountReporting.SignInActivity, cancellationToken) is not null)
                     notificationService.ShowToast(Language.ToastNotification_Signed_in_successfully, ToastNotificationVariant.Success);
             },
             initialCanExecute: false
@@ -75,7 +77,8 @@ public class WelcomeOverlayViewModel : AOverlayViewModel<IWelcomeOverlayViewMode
         return new WelcomeOverlayViewModel(
             osInterop: serviceProvider.GetRequiredService<IOSInterop>(),
             loginManager: serviceProvider.GetRequiredService<ILoginManager>(),
-            notificationService: serviceProvider.GetRequiredService<IWindowNotificationService>()
+            notificationService: serviceProvider.GetRequiredService<IWindowNotificationService>(),
+            errorPresenter: serviceProvider.GetRequiredService<IErrorPresenter>()
         );
     }
 }

@@ -4,6 +4,7 @@ using SilverModManager.Sdk.EventBus;
 using SilverModManager.Abstractions.GOG;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
@@ -76,7 +77,6 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
         if (parsed is not NXMOAuthUrl && parsed is not NXMGogAuthUrl) _logger.LogDebug("Received NXM URL: {Url}", parsed.ToString());
         else _logger.LogDebug("Received URL of type {Type}", parsed.GetType());
 
-        var isUserLogged = await _loginManager.GetIsUserLoggedInAsync(cancel);
         switch (parsed)
         {
             case NXMOAuthUrl oauthUrl:
@@ -100,13 +100,31 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
         }
     }
 
+    /// <summary>
+    /// Why a download cannot start for want of an account, or null when someone is signed in. Nexus Mods not answering is
+    /// its own refusal: reading it as "not logged in" would send a signed-in user to the sign-in page.
+    /// </summary>
+    private async Task<IFailureReason?> SignInFailure(CancellationToken cancel)
+    {
+        try
+        {
+            if (await NexusAccountLookup.User(_loginManager, cancel) is not null) return null;
+        }
+        catch (LoadoutVerbRefusedException refusal)
+        {
+            _logger.LogWarning(refusal, "Download failed: the account check got no answer");
+            return new FailureReason.Refused(refusal.Message);
+        }
+
+        _logger.LogWarning("Download failed: User is not logged in");
+        return new FailureReason.NotLoggedIn();
+    }
+
     private async Task HandleCollectionUrl(NXMCollectionUrl collectionUrl, CancellationToken cancel)
     {
-        var isUserLogged = await _loginManager.GetIsUserLoggedInAsync(cancel);
-        if (!isUserLogged)
+        if (await SignInFailure(cancel) is { } signInFailure)
         {
-            _logger.LogWarning("Download failed: User is not logged in");
-            _eventBus.Send(new CliMessages.CollectionAddFailed(new FailureReason.NotLoggedIn()));
+            _eventBus.Send(new CliMessages.CollectionAddFailed(signInFailure));
             return;
         }
         
@@ -162,11 +180,9 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
 
     private async Task HandleModUrl(NXMModUrl modUrl, CancellationToken cancel)
     {
-        var isUserLogged = await _loginManager.GetIsUserLoggedInAsync(cancel);
-        if (!isUserLogged)
+        if (await SignInFailure(cancel) is { } signInFailure)
         {
-            _logger.LogWarning("Download failed: User is not logged in");
-            _eventBus.Send(new CliMessages.ModDownloadFailed(new FailureReason.NotLoggedIn()));
+            _eventBus.Send(new CliMessages.ModDownloadFailed(signInFailure));
             return;
         }
         

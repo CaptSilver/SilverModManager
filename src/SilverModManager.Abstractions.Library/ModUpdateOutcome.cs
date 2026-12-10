@@ -1,3 +1,4 @@
+using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Sdk.Library;
 
 namespace SilverModManager.Abstractions.Library;
@@ -11,7 +12,15 @@ namespace SilverModManager.Abstractions.Library;
 /// False for Update All. A source that can only update through the website (a free Nexus Mods account) then opens
 /// nothing and sets <see cref="ModUpdateOutcome.AccountCannotDownload"/> instead.
 /// </param>
-public sealed record ModUpdateRequest(IReadOnlyList<ModUpdate> Updates, bool Replace, bool MayOpenBrowser);
+public sealed record ModUpdateRequest(IReadOnlyList<ModUpdate> Updates, bool Replace, bool MayOpenBrowser)
+{
+    /// <summary>
+    /// What the Nexus Mods source learned about the account when it was first asked for this request. The account can
+    /// change between two questions (a refresh lands, a premium subscription ends), so the question about replacing and
+    /// the apply that follows it must act on one answer. Null until the source has asked.
+    /// </summary>
+    public NexusAccountKind? NexusAccount { get; set; }
+}
 
 /// <summary>
 /// What applying a <see cref="ModUpdateRequest"/> did. The source shows no dialogs; the caller decides what to tell

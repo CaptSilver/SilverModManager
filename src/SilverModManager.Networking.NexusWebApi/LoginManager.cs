@@ -27,6 +27,7 @@ public sealed class LoginManager : IDisposable, ILoginManager
     private readonly NexusApiClient _nexusApiClient;
     private readonly IAuthenticatingMessageFactory _msgFactory;
     private readonly IApiKeyPrompt _apiKeyPrompt;
+    private readonly TimeProvider _timeProvider;
 
     private readonly BehaviorSubject<UserInfo?> _userInfo = new(initialValue: null);
 
@@ -37,6 +38,11 @@ public sealed class LoginManager : IDisposable, ILoginManager
     public UserInfo? UserInfo => _cachedUserInfo.Get();
 
     private readonly IDisposable _observeDatomDisposable;
+    private readonly CancellationTokenSource _shutdown = new();
+
+    // Read once: a check failing while Dispose runs would otherwise touch the disposed source.
+    private readonly CancellationToken _shutdownToken;
+    private int _disposed;
 
     // Timing Constants
     
@@ -71,8 +77,11 @@ public sealed class LoginManager : IDisposable, ILoginManager
         OAuth oauth,
         NexusCredentialCache credentials,
         IApiKeyPrompt apiKeyPrompt,
+        TimeProvider timeProvider,
         ILogger<LoginManager> logger)
     {
+        _timeProvider = timeProvider;
+        _shutdownToken = _shutdown.Token;
         _oauth = oauth;
         _credentials = credentials;
         _apiKeyPrompt = apiKeyPrompt;
@@ -88,6 +97,7 @@ public sealed class LoginManager : IDisposable, ILoginManager
             .SubscribeAwait(async (hasValue, cancellationToken) =>
             {
                 AccountChanged();
+                var version = Volatile.Read(ref _accountVersion);
                 if (!hasValue)
                 {
                     _cachedUserInfo.Evict();
@@ -110,6 +120,10 @@ public sealed class LoginManager : IDisposable, ILoginManager
                         // An HttpClient timeout also arrives as a cancellation. A failed check says nothing about
                         // the account, so it is not published as signed out; the next refresh tries again.
                         _logger.LogWarning(e, "Unable to verify the stored credentials (status {Status})", StatusOf(e));
+
+                        // Nothing else re-emits when the window already has focus, so the next focus gain or the hourly
+                        // refresh could be an hour away. Not awaited: the credential stream must keep moving meanwhile.
+                        if (!IsDefiniteRejection(e)) _ = RetryStartupCheck(version, _shutdownToken);
                         return;
                     }
 
@@ -130,6 +144,66 @@ public sealed class LoginManager : IDisposable, ILoginManager
             {
                 await TryRefreshUserInfoSafely(cancellationToken, "periodic update");
             }, configureAwait: false);
+    }
+
+    private static bool IsDefiniteRejection(Exception e) =>
+        e is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
+    /// <summary>
+    /// How long to wait before each further try at the check that failed at startup. Each wait is three times the last,
+    /// and the list ends, so a Nexus outage costs a handful of requests rather than a steady drip.
+    /// </summary>
+    private static readonly TimeSpan[] StartupRetryDelays =
+        [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(270)];
+
+    /// <summary>
+    /// Asks again after a failed startup check, with growing waits, until an account is cached, the account changes (sign-out
+    /// or a different credential), Nexus Mods rejects the credential, or the delays run out.
+    /// </summary>
+    private async Task RetryStartupCheck(long version, CancellationToken cancellationToken)
+    {
+        foreach (var delay in StartupRetryDelays)
+        {
+            try
+            {
+                await Task.Delay(delay, _timeProvider, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            // A later sign-in, sign-out or focus refresh owns the state now.
+            if (version != Volatile.Read(ref _accountVersion) || !_credentials.HasCredential.CurrentValue)
+            {
+                _logger.LogDebug("Stopped retrying the startup check: the account changed");
+                return;
+            }
+            if (_cachedUserInfo.Get() is not null) return;
+
+            try
+            {
+                // An account found is published by Verify; a credential that names no account leaves nothing to retry.
+                await Verify(cancellationToken);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                // Dispose ran mid-check and tore the semaphore down under it.
+                return;
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "Retried startup check failed (status {Status})", StatusOf(e));
+                if (IsDefiniteRejection(e)) return;
+            }
+        }
+
+        _logger.LogWarning("Giving up on the startup check; the next window focus or hourly refresh tries again");
     }
 
     private async Task LoadCredentialsAsync()
@@ -194,7 +268,10 @@ public sealed class LoginManager : IDisposable, ILoginManager
 
             _cachedUserInfo.Store(userInfo);
             _logger.LogDebug("Cached the Nexus account {Name} ({Role})", userInfo.Name, userInfo.UserRole);
-            await AddUserToDb(userInfo);
+
+            // The row is a convenience for later lookups; the cache and the published value are the account. A write that
+            // fails must not leave the two out of step, or a later check serves the cached account that was never published.
+            await TryAddUserToDb(userInfo);
             _userInfo.OnNext(userInfo);
             return userInfo;
         }
@@ -251,7 +328,7 @@ public sealed class LoginManager : IDisposable, ILoginManager
                 // Exponential backoff: 3s, then 6s.
                 var exponentialDelay = TimeSpan.FromMilliseconds(
                     delay.TotalMilliseconds * Math.Pow(2, attempt));
-                await Task.Delay(exponentialDelay, cancellationToken);
+                await Task.Delay(exponentialDelay, _timeProvider, cancellationToken);
             }
         }
 
@@ -271,6 +348,18 @@ public sealed class LoginManager : IDisposable, ILoginManager
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to refresh user info during {Context}", context);
+        }
+    }
+
+    private async ValueTask TryAddUserToDb(UserInfo userInfo)
+    {
+        try
+        {
+            await AddUserToDb(userInfo);
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Unable to save the Nexus account {Name} to the database", userInfo.Name);
         }
     }
 
@@ -454,7 +543,7 @@ public sealed class LoginManager : IDisposable, ILoginManager
         var stored = await _credentials.SetApiKeyAsync(key, CancellationToken.None);
         if (stored is not SecretWriteResult.Written)
             _logger.LogWarning("The API key was not saved ({Result}); it is used until the app closes", Describe(stored));
-        await AddUserToDb(verified);
+        await TryAddUserToDb(verified);
     }
 
     /// <summary>
@@ -500,8 +589,12 @@ public sealed class LoginManager : IDisposable, ILoginManager
     /// <inheritdoc/>
     public void Dispose()
     {
+        // Tests and hosts dispose twice; the second call has nothing left to stop.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _shutdown.Cancel();
         _verifySemaphore.Dispose();
         _observeDatomDisposable.Dispose();
         _periodicRefreshDisposable.Dispose();
+        _shutdown.Dispose();
     }
 }

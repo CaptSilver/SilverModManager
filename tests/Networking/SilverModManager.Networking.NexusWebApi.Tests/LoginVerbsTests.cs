@@ -32,7 +32,7 @@ public class LoginVerbsTests : IDisposable
         foreach (var cache in _caches) cache.Dispose();
     }
 
-    private sealed class RecordingRenderer : IRenderer
+    internal sealed class RecordingRenderer : IRenderer
     {
         public List<string> Lines { get; } = [];
 

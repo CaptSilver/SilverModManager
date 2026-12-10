@@ -222,6 +222,15 @@ public partial class MainWindowViewModel : AViewModel<IMainWindowViewModel>, IMa
                                 ToastNotificationVariant.Failure  
                             );
                             return;
+                        case FailureReason.NotLoggedIn:
+                            self._notificationService.ShowToast(
+                                Language.ToastNotification_Download_failed__User_is_not_logged_in,
+                                ToastNotificationVariant.Failure
+                            );
+                            return;
+                        case FailureReason.Refused refused:
+                            self._notificationService.ShowToast(refused.Message, ToastNotificationVariant.Failure);
+                            return;
                         case FailureReason.Unknown unknown:
                             self._notificationService.ShowToast(
                                 Language.ToastNotification_Collection_Add_failed__An_unknown_error_occurred,

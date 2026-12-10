@@ -34,6 +34,7 @@ namespace SilverModManager.App.UI.Controls.TopBar;
 public partial class TopBarViewModel : AViewModel<ITopBarViewModel>, ITopBarViewModel
 {
     private readonly ILoginManager _loginManager;
+    private readonly IServiceProvider _serviceProvider;
     private readonly INexusCredentialSummary _credentialSummary;
     private readonly ILogger<TopBarViewModel> _logger;
     private readonly HttpClient _httpClient;
@@ -85,6 +86,7 @@ public partial class TopBarViewModel : AViewModel<ITopBarViewModel>, ITopBarView
         INexusCredentialSummary credentialSummary,
         HttpClient httpClient)
     {
+        _serviceProvider = serviceProvider;
         _credentialSummary = credentialSummary;
         _logger = logger;
         _httpClient = httpClient;
@@ -162,7 +164,7 @@ public partial class TopBarViewModel : AViewModel<ITopBarViewModel>, ITopBarView
 
         OpenNexusModsProfileCommand = ReactiveCommand.CreateFromTask(async () =>
         {
-            var userInfo = await _loginManager.GetUserInfoAsync();
+            var userInfo = await ErrorPresenter.SignedInUserOrReport(_loginManager, NexusAccountReporting.SignInActivity);
             if (userInfo is null) return;
 
             var uri = NexusModsUrlBuilder.GetProfileUri(userInfo.UserId);
@@ -259,10 +261,13 @@ public partial class TopBarViewModel : AViewModel<ITopBarViewModel>, ITopBarView
         _logger.LogInformation("Logging into Nexus Mods");
         await _loginManager.LoginAsync();
         
-        if (await _loginManager.GetIsUserLoggedInAsync())
+        if (await ErrorPresenter.SignedInUserOrReport(_loginManager, NexusAccountReporting.SignInActivity) is not null)
             _notificationService.ShowToast(Language.ToastNotification_Signed_in_successfully, ToastNotificationVariant.Success);
-            
     }
+
+
+    // Resolved when needed: most sessions never fail a sign-in.
+    private IErrorPresenter ErrorPresenter => _serviceProvider.GetRequiredService<IErrorPresenter>();
 
     private async Task Logout()
     {

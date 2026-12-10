@@ -2,6 +2,7 @@ using Avalonia.Threading;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
+using SilverModManager.App.UI.Resources;
 using SilverModManager.App.UI.Windows;
 using SilverModManager.CLI;
 using SilverModManager.Sdk.EventBus;
@@ -95,6 +96,26 @@ public class MainWindowProtocolToastTests(IServiceProvider provider) : AUiTest(p
         Bus.Send(new CliMessages.ModDownloadFailed(new FailureReason.Refused("Thunderstore has no package Zehs-Nothing")));
 
         await EventuallyOnUi(() => ToastShown("Thunderstore has no package Zehs-Nothing", ToastNotificationVariant.Failure));
+    }
+
+    [Fact]
+    public async Task ACollectionLinkRefusedWhileNexusDoesNotAnswer_ShowsTheRefusalAsAFailure()
+    {
+        await OpenWindow();
+
+        Bus.Send(new CliMessages.CollectionAddFailed(new FailureReason.Refused("Nexus Mods did not answer: timed out")));
+
+        await EventuallyOnUi(() => ToastShown("Nexus Mods did not answer: timed out", ToastNotificationVariant.Failure));
+    }
+
+    [Fact]
+    public async Task ACollectionLinkWhileSignedOut_ShowsThatTheUserIsNotLoggedIn()
+    {
+        await OpenWindow();
+
+        Bus.Send(new CliMessages.CollectionAddFailed(new FailureReason.NotLoggedIn()));
+
+        await EventuallyOnUi(() => ToastShown(Language.ToastNotification_Download_failed__User_is_not_logged_in, ToastNotificationVariant.Failure));
     }
 
     [Theory]

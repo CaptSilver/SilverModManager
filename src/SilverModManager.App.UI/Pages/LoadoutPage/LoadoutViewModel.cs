@@ -38,6 +38,7 @@ using SilverModManager.MnemonicDB.Abstractions.TxFunctions;
 using SilverModManager.Networking.NexusWebApi;
 using SilverModManager.Networking.NexusWebApi.Errors;
 using SilverModManager.Sdk;
+using SilverModManager.Sdk.Errors;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.UI.Sdk;
 using SilverModManager.UI.Sdk.Dialog;
@@ -69,6 +70,8 @@ public class LoadoutViewModel : APageViewModel<ILoadoutViewModel>, ILoadoutViewM
     public IDropTarget? DropTarget { get; }
 
     public IErrorPresenter? ErrorPresenter { get; }
+
+    private const string UploadActivity = "uploading the collection";
 
     public DragPayload? DragPayloadFor(IReadOnlyList<CompositeItemModel<EntityId>> rows)
     {
@@ -149,7 +152,8 @@ public class LoadoutViewModel : APageViewModel<ILoadoutViewModel>, ILoadoutViewM
             var collectionGroup = LoadoutItem.Load(_connection.Db, collectionGroupId.Value);
             IsCollection = true;
             DropTarget = CollectionDropTarget.For(serviceProvider, collectionGroupId.Value);
-            ErrorPresenter = serviceProvider.GetRequiredService<IErrorPresenter>();
+            var errorPresenter = serviceProvider.GetRequiredService<IErrorPresenter>();
+            ErrorPresenter = errorPresenter;
             TabTitle = collectionGroup.Name;
             TabIcon = IconValues.CollectionsOutline;
 
@@ -274,8 +278,18 @@ public class LoadoutViewModel : APageViewModel<ILoadoutViewModel>, ILoadoutViewM
             CommandUploadDraftRevision = IsCollectionUploaded.ToReactiveCommand<Unit>(async (unit, cancellationToken) =>
                 {
                     _notificationService.ShowToast(Language.ToastNotification_Uploading_draft_collection_revision___);
-                    
-                    _ = await CollectionCreator.UploadDraftRevision(serviceProvider, collectionGroupId.Value.Value, cancellationToken);
+
+                    try
+                    {
+                        _ = await CollectionCreator.UploadDraftRevision(serviceProvider, collectionGroupId.Value.Value, cancellationToken);
+                    }
+                    catch (UserFacingException refusal)
+                    {
+                        // Nobody signed in, Nexus Mods not answering: the refusal says what to do, and thrown out of the
+                        // command it would only reach the log after the "Uploading" toast.
+                        await errorPresenter.Report(refusal, UploadActivity);
+                        return;
+                    }
                     HasOutstandingChanges.Value = false;
                     
                     _notificationService.ShowToast(Language.ToastNotification_Draft_revision_uploaded_successfully, ToastNotificationVariant.Success);
@@ -286,7 +300,15 @@ public class LoadoutViewModel : APageViewModel<ILoadoutViewModel>, ILoadoutViewM
                 {
                     _notificationService.ShowToast(Language.ToastNotification_Uploading_new_collection_revision___);
                     
-                    _ = await CollectionCreator.UploadAndPublishRevision(serviceProvider, collectionGroupId.Value.Value, cancellationToken);
+                    try
+                    {
+                        _ = await CollectionCreator.UploadAndPublishRevision(serviceProvider, collectionGroupId.Value.Value, cancellationToken);
+                    }
+                    catch (UserFacingException refusal)
+                    {
+                        await errorPresenter.Report(refusal, UploadActivity);
+                        return;
+                    }
                     HasOutstandingChanges.Value = false;
 
                     var managedCollectionLoadoutGroup = ManagedCollectionLoadoutGroup.Load(_connection.Db, collectionGroupId.Value);

@@ -90,7 +90,11 @@ internal sealed class NexusModSource(
     // way ApplyUpdates asks, since the cached flag reads false for a premium user whose account check is not in yet
     // and the swap would then happen without the question about the collections it changes.
     public async ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken)
-        => request.Replace && await NexusAccountLookup.Current(loginManager, cancellationToken) == NexusAccountKind.Premium;
+        => request.Replace && await AccountFor(request, cancellationToken) == NexusAccountKind.Premium;
+
+    // Asked once per request: WillReplace runs before the user is questioned and ApplyUpdates after, and the two must agree.
+    private async ValueTask<NexusAccountKind> AccountFor(ModUpdateRequest request, CancellationToken cancellationToken)
+        => request.NexusAccount ??= await NexusAccountLookup.Current(loginManager, cancellationToken);
 
     public async ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken)
     {
@@ -102,7 +106,7 @@ internal sealed class NexusModSource(
         // A free account can't start a download through the API; the website's download page takes it from there. The
         // cached flag reads false for a premium user until the first account check is in, so Nexus Mods is asked; when
         // it does not answer the update stops, since the browser links are for free accounts only.
-        if (await NexusAccountLookup.Current(loginManager, cancellationToken) != NexusAccountKind.Premium)
+        if (await AccountFor(request, cancellationToken) != NexusAccountKind.Premium)
             return request.MayOpenBrowser ? OpenInBrowser(newestToCurrent.Keys) : ModUpdateOutcome.Nothing with { AccountCannotDownload = true };
 
         var steps = newestToCurrent.Select(pair => new Step(connection, downloader, pair.Key, pair.Value, OnlyUpdateTo(pair.Key, request)));

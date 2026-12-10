@@ -183,6 +183,30 @@ public class NexusModSourceApplyTests(IConnection connection)
     }
 
     [Fact]
+    public async Task OneRequest_ActsOnTheAccountAnswerItWasFirstAskedWith()
+    {
+        var installed = await AddInstalled("One answer");
+        var newer = await AddNewer(installed.Current, "one-answer-newer.zip");
+        var downloaded = await AddDownloaded("one-answer");
+        // Nexus Mods says premium to the question about collections and free to the next one.
+        var login = Substitute.For<ILoginManager>();
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(
+            new ValueTask<UserInfo?>(new UserInfo { UserId = UserId.From(1), Name = "silver", UserRole = UserRole.Premium, AvatarUrl = null }),
+            new ValueTask<UserInfo?>(new UserInfo { UserId = UserId.From(1), Name = "silver", UserRole = UserRole.Free, AvatarUrl = null }));
+        var os = Substitute.For<IOSInterop>();
+        var library = LibraryReplacing();
+        var source = NexusModSources.Create(connection, login: login, downloader: DownloaderReturning((newer, downloaded)), library: library, os: os);
+        var request = new ModUpdateRequest([UpdateOf((installed.Current, newer))], Replace: true, MayOpenBrowser: true);
+
+        (await source.WillReplace(request, CancellationToken.None)).Should().BeTrue();
+        var outcome = await source.ApplyUpdates(request, CancellationToken.None);
+
+        outcome.Downloaded.Select(item => item.Id).Should().Equal(downloaded.Id);
+        outcome.OpenedInBrowser.Should().BeEmpty("the swap the user was warned about is the one that happens");
+        await login.ReceivedWithAnyArgs(1).GetUserInfoAsync(default);
+    }
+
+    [Fact]
     public async Task Premium_WithoutReplace_DownloadsAndReplacesNothing()
     {
         var installed = await AddInstalled("Kept");

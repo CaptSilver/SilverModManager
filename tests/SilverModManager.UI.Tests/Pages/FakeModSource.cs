@@ -42,8 +42,15 @@ internal class FakeModSource(string name = "fake") : IModSource
     /// <summary>Thrown by <see cref="WillReplace"/> when set, as a source does when the service it asks does not answer.</summary>
     public Exception? WillReplaceError { get; set; }
 
+    /// <summary>How many times the caller asked whether this source will replace.</summary>
+    public int WillReplaceCalls => Volatile.Read(ref _willReplaceCalls);
+    private int _willReplaceCalls;
+
     public ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken)
-        => WillReplaceError is { } error ? ValueTask.FromException<bool>(error) : ValueTask.FromResult(request.Replace && Replaces);
+    {
+        Interlocked.Increment(ref _willReplaceCalls);
+        return WillReplaceError is { } error ? ValueTask.FromException<bool>(error) : ValueTask.FromResult(request.Replace && Replaces);
+    }
 
     /// <summary>What the hide action shows for a row of this source; changes land in <see cref="HideRequests"/>.</summary>
     public BehaviorSubject<HideUpdatesState> HideState { get; } = new(new HideUpdatesState(false, 0, false, false));
