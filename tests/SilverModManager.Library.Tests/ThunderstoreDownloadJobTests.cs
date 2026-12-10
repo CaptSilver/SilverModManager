@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Backend;
 using SilverModManager.Library.Tests.DownloadsService;
+using SilverModManager.Library.Tests.DownloadsService.Helpers;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.Thunderstore;
 using SilverModManager.Networking.Thunderstore.DTOs;
@@ -18,7 +19,7 @@ using Xunit;
 
 namespace SilverModManager.Library.Tests;
 
-public partial class ThunderstoreDownloadJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager)
+public partial class ThunderstoreDownloadJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager, Library.DownloadsService downloads)
 {
     private const string ArchiveName = "Zehs-REPOLib-4.2.0.zip";
     private static readonly Uri DownloadUri = new("https://thunderstore.io/package/download/Zehs/REPOLib/4.2.0/");
@@ -192,6 +193,65 @@ public partial class ThunderstoreDownloadJobTests(IServiceProvider serviceProvid
         var act = () => Finished().WaitAsync(TimeSpan.FromSeconds(30));
         await act.Should().ThrowAsync<OperationCanceledException>();
         LibraryCopies().Should().Be(copiesBefore);
+    }
+
+    private IJobTask<ThunderstoreDownloadJob, ThunderstoreLibraryFile.ReadOnly> RunGated(GatedPayloadHandler handler, Sha256Value? expected = null)
+        => ThunderstoreDownloadJob.Create(serviceProvider, new StubApi(Version()), new HttpClient(handler), RepoLib, "repo", UnassignedAcquisition.Instance, expected);
+
+    private static readonly Uri PackagePage = new("https://thunderstore.io/c/repo/p/Zehs/REPOLib/");
+
+    [Fact]
+    public async Task ADownloadIsListedOnceWithItsNameSourceAndPageAndShowsProgressUntilItCompletes()
+    {
+        var bytes = Guid.NewGuid().ToByteArray().Concat(Payload).ToArray();
+        var handler = new GatedPayloadHandler(bytes, 1000);
+        var task = RunGated(handler);
+
+        var row = await DownloadRows.RowFor(downloads, task);
+        row.ShouldDescribe(ArchiveName, "Thunderstore", PackagePage);
+        await row.ShouldShowTheFirstPart(handler, bytes.Length);
+
+        handler.Release();
+        await task;
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Completed);
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ADigestMismatchAfterTheTransferShowsAFailedRowWithTheReason()
+    {
+        var bytes = Guid.NewGuid().ToByteArray().Concat(Payload).ToArray();
+        var handler = new GatedPayloadHandler(bytes, 1000);
+        var task = RunGated(handler, OtherDigest);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, bytes.Length);
+
+        handler.Release();
+        var act = async () => await task;
+        await act.Should().ThrowAsync<ThunderstoreIntegrityException>();
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Failed);
+        await DownloadRows.Eventually(() => row.FailureReason.Value is not null);
+        row.FailureReason.Value.Should().Contain("SHA-256 mismatch").And.Contain(OtherDigest.ToString());
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancellingFromTheDownloadsServiceCancelsTheJobAndItsTransfer()
+    {
+        var bytes = Guid.NewGuid().ToByteArray().Concat(Payload).ToArray();
+        var handler = new GatedPayloadHandler(bytes, 1000);
+        var task = RunGated(handler);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, bytes.Length);
+
+        downloads.CancelDownload(row);
+
+        var act = async () => await task;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        task.Job.Status.Should().Be(JobStatus.Cancelled);
+        await DownloadRows.Eventually(() => handler.WasCancelled);
     }
 
     public class Startup

@@ -25,7 +25,7 @@ public sealed record MegaDownloadJob : HostedDownloadJob, IJobDefinitionWithStar
 
     protected override string HostName => "MEGA";
 
-    public static IJobTask<MegaDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
+    public static IJobTask<MegaDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new MegaDownloadJob
         {
@@ -35,6 +35,7 @@ public sealed record MegaDownloadJob : HostedDownloadJob, IJobDefinitionWithStar
             Url = url,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<MegaDownloadJob, AbsolutePath>(job);
     }

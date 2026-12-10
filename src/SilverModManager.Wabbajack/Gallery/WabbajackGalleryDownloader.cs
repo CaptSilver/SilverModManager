@@ -34,7 +34,7 @@ public sealed class WabbajackGalleryDownloader(
         {
             try
             {
-                await jobs.Create(url, file);
+                await jobs.Create(url, entry.Title, file);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {

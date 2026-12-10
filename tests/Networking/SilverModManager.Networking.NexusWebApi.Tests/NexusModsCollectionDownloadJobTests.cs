@@ -1,9 +1,11 @@
 using System.Net;
 using System.Text;
+using DynamicData;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NexusMods.Paths;
 using NSubstitute;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.DTOs;
@@ -28,9 +30,11 @@ public class NexusModsCollectionDownloadJobTests : IDisposable
     private readonly IServiceProvider _serviceProvider;
     private readonly ILibraryService _libraryService;
     private readonly TemporaryFileManager _temporaryFileManager;
+    private readonly IDownloadsService _downloads;
 
-    public NexusModsCollectionDownloadJobTests(IServiceProvider serviceProvider, ILibraryService libraryService, TemporaryFileManager temporaryFileManager)
+    public NexusModsCollectionDownloadJobTests(IServiceProvider serviceProvider, ILibraryService libraryService, TemporaryFileManager temporaryFileManager, IDownloadsService downloads)
     {
+        _downloads = downloads;
         _serviceProvider = serviceProvider;
         _libraryService = libraryService;
         _temporaryFileManager = temporaryFileManager;
@@ -104,6 +108,82 @@ public class NexusModsCollectionDownloadJobTests : IDisposable
         var thrown = await FluentActions.Awaiting(async () => await job).Should().ThrowAsync<Exception>();
 
         thrown.Which.Message.Should().Contain("no download links");
+    }
+
+    private async Task<DownloadInfo> RowFor(IJobTask task)
+    {
+        using var all = _downloads.AllDownloads.AsObservableCache();
+        return await Eventually(() => all.Items.SingleOrDefault(d => d.Id == task.Job.Id));
+    }
+
+    private static async Task<T> Eventually<T>(Func<T?> probe) where T : class
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < until)
+        {
+            if (probe() is { } found) return found;
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("The condition did not hold in time");
+    }
+
+    private static async Task Finished(IJobTask<NexusModsCollectionDownloadJob, AbsolutePath> job) => await job;
+
+    private static async Task Eventually(Func<bool> probe) => await Eventually(() => probe() ? new object() : null);
+
+    [Fact]
+    public async Task ACollectionDownloadIsListedOnceWithItsNameAndSourceUntilItCompletes()
+    {
+        var content = "the collection file"u8.ToArray();
+        using var alive = new SingleFileServer(content);
+        var provider = ProviderWithLinks(Link("alive", alive.Uri));
+        await using var destination = _temporaryFileManager.CreateFile();
+
+        var job = CreateJob(provider, destination.Path);
+        var row = await RowFor(job);
+        await job;
+
+        row.Name.Value.Should().Be("testslug revision 7");
+        row.SourceName.Value.Should().Be("Nexus Mods");
+        row.SupportsPausing.Value.Should().BeFalse("only the outer job takes the row's controls, and it cannot pause");
+        await Eventually(() => row.Status.Value == JobStatus.Completed);
+        using var all = _downloads.AllDownloads.AsObservableCache();
+        all.Items.Count(d => d.Id == job.Job.Id).Should().Be(1, "the transfer inside is not listed as a download of its own");
+    }
+
+    [Fact]
+    public async Task WhenEveryLinkIsUnreachable_TheRowFailsWithTheReadableReason()
+    {
+        using var first = new SilentListener();
+        var provider = ProviderWithLinks(Link("first", first.UriWithSignature("SECRET1")));
+        await using var destination = _temporaryFileManager.CreateFile();
+        var job = CreateJob(provider, destination.Path);
+        var row = await RowFor(job);
+
+        await FluentActions.Awaiting(async () => await job).Should().ThrowAsync<Exception>();
+
+        await Eventually(() => row.Status.Value == JobStatus.Failed);
+        await Eventually(() => row.FailureReason.Value is not null);
+        row.FailureReason.Value.Should().Contain("None of the download servers").And.NotContain("SECRET");
+    }
+
+    [Fact]
+    public async Task CancellingFromTheDownloadsServiceCancelsTheTransferOfTheCurrentLink()
+    {
+        using var silent = new SilentListener();
+        var provider = ProviderWithLinks(Link("silent", silent.UriWithSignature("A")));
+        await using var destination = _temporaryFileManager.CreateFile();
+        var job = CreateJob(provider, destination.Path);
+        var row = await RowFor(job);
+        var definition = (NexusModsCollectionDownloadJob)job.Job.Definition;
+        var transfer = await Eventually(() => definition.DownloadJob);
+        await Eventually(() => silent.Accepted > 0);
+
+        _downloads.CancelDownload(row);
+
+        await FluentActions.Awaiting(() => Finished(job).WaitAsync(TimeSpan.FromSeconds(30))).Should().ThrowAsync<OperationCanceledException>();
+        job.Job.Status.Should().Be(JobStatus.Cancelled);
+        await Eventually(() => transfer.Job.Status == JobStatus.Cancelled);
     }
 
     /// <summary>

@@ -15,7 +15,7 @@ namespace SilverModManager.Networking.NexusWebApi;
 /// <summary>
 /// A Nexus Mods collection download job.
 /// </summary>
-public class NexusModsCollectionDownloadJob : IJobDefinitionWithStart<NexusModsCollectionDownloadJob, AbsolutePath>, IDownloadJob
+public class NexusModsCollectionDownloadJob : IJobDefinitionWithStart<NexusModsCollectionDownloadJob, AbsolutePath>, ITrackedDownloadJob
 {
     /// <summary>
     /// The download destination.
@@ -59,6 +59,20 @@ public class NexusModsCollectionDownloadJob : IJobDefinitionWithStart<NexusModsC
     public required IServiceProvider ServiceProvider { get; set; }
     
     
+    private readonly ReportedDownloadState _state = new();
+
+    /// <inheritdoc />
+    public IPublicJobStateData? GetJobStateData() => _state;
+
+    /// <inheritdoc />
+    public string DisplayName => $"{Slug} revision {Revision}";
+
+    /// <inheritdoc />
+    public string SourceName => "Nexus Mods";
+
+    /// <summary>The job knows the collection but not its game, which a collection page address needs.</summary>
+    public Uri? PageUri => null;
+
     /// <summary>
     /// Creates a new <see cref="NexusModsCollectionDownloadJob"/> that downloads a collection file
     /// </summary>
@@ -109,8 +123,15 @@ public class NexusModsCollectionDownloadJob : IJobDefinitionWithStart<NexusModsC
             try
             {
                 // The page URI only ends up in logs, and the link's query holds a signature.
-                DownloadJob = HttpDownloadJob.Create(ServiceProvider, link.Uri, new Uri(link.Uri.GetLeftPart(UriPartial.Path)), Destination);
-                return await DownloadJob;
+                var download = new HttpDownloadJob
+                {
+                    Uri = link.Uri,
+                    DownloadPageUri = new Uri(link.Uri.GetLeftPart(UriPartial.Path)),
+                    Destination = Destination,
+                    Logger = ServiceProvider.GetRequiredService<ILogger<HttpDownloadJob>>(),
+                    Client = ServiceProvider.GetRequiredService<HttpClient>(),
+                };
+                return await InnerDownload.Run(context, download, _state, started => DownloadJob = started);
             }
             catch (Exception e) when (!context.CancellationToken.IsCancellationRequested && e is not OperationCanceledException)
             {

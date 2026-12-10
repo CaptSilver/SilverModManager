@@ -9,6 +9,7 @@ using NexusMods.Paths;
 using SilverModManager.Backend;
 using SilverModManager.Library.ModIo;
 using SilverModManager.Library.Tests.DownloadsService;
+using SilverModManager.Library.Tests.DownloadsService.Helpers;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.ModIo;
 using SilverModManager.Sdk.Hashes;
@@ -18,7 +19,7 @@ using Xunit;
 
 namespace SilverModManager.Library.Tests.ModIo;
 
-public class AddModIoFileJobTests(IServiceProvider serviceProvider, IConnection connection)
+public class AddModIoFileJobTests(IServiceProvider serviceProvider, IConnection connection, Library.DownloadsService downloads)
 {
     // The library keeps one file per set of bytes and the tests share a database, so each test gets bytes of its own.
     private readonly byte[] _payload = Guid.NewGuid().ToByteArray().Concat(Enumerable.Range(0, 3000).Select(i => (byte)(i * 7 + 3))).ToArray();
@@ -39,7 +40,7 @@ public class AddModIoFileJobTests(IServiceProvider serviceProvider, IConnection 
         }
     }
 
-    private IJobTask<AddModIoFileJob, ModIoLibraryFile.ReadOnly> Run(ModIoFile file, Sha256Value? expected = null, PayloadHandler? handler = null)
+    private IJobTask<AddModIoFileJob, ModIoLibraryFile.ReadOnly> Run(ModIoFile file, Sha256Value? expected = null, HttpMessageHandler? handler = null)
         => AddModIoFileJob.Create(
             serviceProvider, new HttpClient(handler ?? new PayloadHandler(_payload)),
             gameId: 6715, modId: 4101, file, new Uri("https://mod.io/g/test/m/mod"), UnassignedAcquisition.Instance, dateUpdated: 1710000500, expected);
@@ -120,6 +121,57 @@ public class AddModIoFileJobTests(IServiceProvider serviceProvider, IConnection 
         var act = async () => await Run(TestMods.File(1, _fileName, _payload) with { Download = null });
 
         await act.Should().ThrowAsync<ModIoIntegrityException>().WithMessage("*no download address*");
+    }
+
+    [Fact]
+    public async Task ADownloadIsListedOnceWithItsNameSourceAndPageAndShowsProgressUntilItCompletes()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(TestMods.File(88001, _fileName, _payload), handler: handler);
+
+        var row = await DownloadRows.RowFor(downloads, task);
+        row.ShouldDescribe(_fileName, "mod.io", new Uri("https://mod.io/g/test/m/mod"));
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        handler.Release();
+        await task;
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Completed);
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AHashMismatchAfterTheTransferShowsAFailedRowWithTheReason()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(TestMods.File(88001, _fileName, _payload), Sha256Value.From(SHA256.HashData("other"u8)), handler);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        handler.Release();
+        var act = async () => await task;
+        await act.Should().ThrowAsync<ModIoIntegrityException>();
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Failed);
+        await DownloadRows.Eventually(() => row.FailureReason.Value is not null);
+        row.FailureReason.Value.Should().Contain("SHA-256 mismatch");
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancellingFromTheDownloadsServiceCancelsTheJobAndItsTransfer()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(TestMods.File(88001, _fileName, _payload), handler: handler);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        downloads.CancelDownload(row);
+
+        var act = async () => await task;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        task.Job.Status.Should().Be(JobStatus.Cancelled);
+        await DownloadRows.Eventually(() => handler.WasCancelled);
     }
 
     public class Startup

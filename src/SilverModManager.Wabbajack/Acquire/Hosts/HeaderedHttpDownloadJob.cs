@@ -19,7 +19,7 @@ public sealed record HeaderedHttpDownloadJob : HostedDownloadJob, IJobDefinition
 
     protected override string HostName => Url.Host;
 
-    public static IJobTask<HeaderedHttpDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string[] headers, string fileName, AbsolutePath destination)
+    public static IJobTask<HeaderedHttpDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string[] headers, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new HeaderedHttpDownloadJob
         {
@@ -30,6 +30,7 @@ public sealed record HeaderedHttpDownloadJob : HostedDownloadJob, IJobDefinition
             Headers = headers,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<HeaderedHttpDownloadJob, AbsolutePath>(job);
     }

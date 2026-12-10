@@ -258,7 +258,7 @@ public class ArchiveAcquirerWatchingTests : IDisposable
         public Task Started => _started.Task;
         public void Fail() => _gate.TrySetResult();
 
-        public async Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken)
+        public async Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken, string? groupName = null)
         {
             _started.TrySetResult();
             await _gate.Task;

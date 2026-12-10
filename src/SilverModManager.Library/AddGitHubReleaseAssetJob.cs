@@ -1,6 +1,7 @@
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.GitHub;
 using SilverModManager.Networking.GitHub.DTOs;
@@ -22,7 +23,7 @@ namespace SilverModManager.Library;
 /// first use). Either way, a digest that GitHub reports for the asset must match the bytes too.
 /// </remarks>
 [PublicAPI]
-public class AddGitHubReleaseAssetJob : IJobDefinitionWithStart<AddGitHubReleaseAssetJob, GitHubReleaseLibraryFile.ReadOnly>
+public class AddGitHubReleaseAssetJob : IJobDefinitionWithStart<AddGitHubReleaseAssetJob, GitHubReleaseLibraryFile.ReadOnly>, IListedDownload
 {
     public required GitHubRepositoryRef Repository { get; init; }
 
@@ -68,6 +69,22 @@ public class AddGitHubReleaseAssetJob : IJobDefinitionWithStart<AddGitHubRelease
     /// the repository through a rename.
     /// </summary>
     public ulong? KnownRepositoryId { get; init; }
+
+    private readonly ReportedDownloadState _state = new();
+
+    /// <inheritdoc/>
+    public IPublicJobStateData? GetJobStateData() => _state;
+
+    /// <summary>The asset is not known until the release is fetched, so the row is named for the repository and the asset it was asked for.</summary>
+    public string DisplayName => $"{Repository} {NameHint ?? Suffix}";
+
+    /// <inheritdoc/>
+    public string SourceName => "GitHub";
+
+    /// <inheritdoc/>
+    public Uri? PageUri => Repository is { Organization: { } organization, Repository: { } name }
+        ? new Uri($"https://github.com/{Uri.EscapeDataString(organization)}/{Uri.EscapeDataString(name)}")
+        : null;
 
     private IGitHubApi Api { get; }
     private HttpClient Client { get; }
@@ -156,13 +173,7 @@ public class AddGitHubReleaseAssetJob : IJobDefinitionWithStart<AddGitHubRelease
                 Client = Client,
                 Logger = ServiceProvider.GetRequiredService<ILogger<HttpDownloadJob>>(),
             };
-            var monitor = ServiceProvider.GetRequiredService<IJobMonitor>();
-            var downloading = monitor.Begin<HttpDownloadJob, AbsolutePath>(download);
-            // The download is a job of its own, so cancelling this one doesn't reach it unless passed on.
-            await using (context.CancellationToken.Register(() => monitor.Cancel(downloading)))
-            {
-                await downloading;
-            }
+            await InnerDownload.Run(context, download, _state);
 
             var actual = await FileHashing.Sha256(downloaded, context.CancellationToken);
 

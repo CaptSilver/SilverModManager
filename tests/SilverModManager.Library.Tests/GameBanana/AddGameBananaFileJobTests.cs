@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Backend;
 using NexusMods.Paths;
 using SilverModManager.Library.Tests.DownloadsService;
+using SilverModManager.Library.Tests.DownloadsService.Helpers;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.GameBanana.DTOs;
 using SilverModManager.Sdk.Hashes;
@@ -16,7 +17,7 @@ using Xunit;
 
 namespace SilverModManager.Library.Tests.GameBanana;
 
-public class AddGameBananaFileJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager)
+public class AddGameBananaFileJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager, Library.DownloadsService downloads)
 {
     // The library keeps one file per set of bytes and the tests share a database, so each test gets bytes of its own.
     private readonly byte[] _payload = Guid.NewGuid().ToByteArray().Concat(Enumerable.Range(0, 3000).Select(i => (byte)(i * 7 + 3))).ToArray();
@@ -41,7 +42,7 @@ public class AddGameBananaFileJobTests(IServiceProvider serviceProvider, IConnec
     private GameBananaFile FileListed(string? md5, string? name = null)
         => new(583960, name ?? _fileName, _payload.Length, "https://gamebanana.com/dl/583960", md5, "clean");
 
-    private IJobTask<AddGameBananaFileJob, GameBananaLibraryFile.ReadOnly> Run(GameBananaFile file, Sha256Value? expected = null, PayloadHandler? handler = null)
+    private IJobTask<AddGameBananaFileJob, GameBananaLibraryFile.ReadOnly> Run(GameBananaFile file, Sha256Value? expected = null, HttpMessageHandler? handler = null)
         => AddGameBananaFileJob.Create(
             serviceProvider, new HttpClient(handler ?? new PayloadHandler(_payload)),
             modId: 44334, file, new Uri("https://gamebanana.com/mods/44334"), UnassignedAcquisition.Instance, gameId: 297, dateUpdated: 1622678310, version: "21.7", expected);
@@ -137,6 +138,57 @@ public class AddGameBananaFileJobTests(IServiceProvider serviceProvider, IConnec
 
         await act.Should().ThrowAsync<GameBananaIntegrityException>();
         handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ADownloadIsListedOnceWithItsNameSourceAndPageAndShowsProgressUntilItCompletes()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(FileListed(PayloadMd5), handler: handler);
+
+        var row = await DownloadRows.RowFor(downloads, task);
+        row.ShouldDescribe(_fileName, "GameBanana", new Uri("https://gamebanana.com/mods/44334"));
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        handler.Release();
+        await task;
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Completed);
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AHashMismatchAfterTheTransferShowsAFailedRowWithTheReason()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(FileListed(PayloadMd5), Sha256Value.From(SHA256.HashData("other"u8)), handler);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        handler.Release();
+        var act = async () => await task;
+        await act.Should().ThrowAsync<GameBananaIntegrityException>();
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Failed);
+        await DownloadRows.Eventually(() => row.FailureReason.Value is not null);
+        row.FailureReason.Value.Should().Contain("SHA-256 mismatch");
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancellingFromTheDownloadsServiceCancelsTheJobAndItsTransfer()
+    {
+        var handler = new GatedPayloadHandler(_payload, 1000);
+        var task = Run(FileListed(PayloadMd5), handler: handler);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, _payload.Length);
+
+        downloads.CancelDownload(row);
+
+        var act = async () => await task;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        task.Job.Status.Should().Be(JobStatus.Cancelled);
+        await DownloadRows.Eventually(() => handler.WasCancelled);
     }
 
     public class Startup

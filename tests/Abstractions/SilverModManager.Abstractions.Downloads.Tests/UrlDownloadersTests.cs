@@ -10,7 +10,7 @@ public class UrlDownloadersTests
     {
         public string Name => name;
         public bool CanFetch(Uri url) => url.Host == host;
-        public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
+        public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
             => throw new NotSupportedException();
     }
 

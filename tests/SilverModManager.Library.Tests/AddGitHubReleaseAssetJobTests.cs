@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Backend;
 using SilverModManager.Library.Tests.DownloadsService;
+using SilverModManager.Library.Tests.DownloadsService.Helpers;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.GitHub;
 using SilverModManager.Networking.GitHub.DTOs;
@@ -16,7 +17,7 @@ using Xunit;
 
 namespace SilverModManager.Library.Tests;
 
-public partial class AddGitHubReleaseAssetJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager)
+public partial class AddGitHubReleaseAssetJobTests(IServiceProvider serviceProvider, IConnection connection, TemporaryFileManager temporaryFileManager, Library.DownloadsService downloads)
 {
     private const string AssetName = "tool-linux-amd64.tar.gz";
     // Each test gets its own bytes: the library keeps one file per set of bytes, and the tests share a database, so a
@@ -311,6 +312,62 @@ public partial class AddGitHubReleaseAssetJobTests(IServiceProvider serviceProvi
         var act = () => Finished().WaitAsync(TimeSpan.FromSeconds(30));
         await act.Should().ThrowAsync<OperationCanceledException>();
         LibraryCopiesOfThePayload().Should().Be(copiesBefore);
+    }
+
+    private IJobTask<AddGitHubReleaseAssetJob, GitHubReleaseLibraryFile.ReadOnly> RunWith(HttpMessageHandler handler, Sha256Value? expected)
+        => AddGitHubReleaseAssetJob.Create(
+            serviceProvider, new StubApi(ReleaseWith("v1", assetDigest: null)), new HttpClient(handler),
+            GitHubRepositoryRef.FromName("o", "r"), "v1", suffix: ".tar.gz", acquisition: UnassignedAcquisition.Instance, nameHint: "linux", expected);
+
+    [Fact]
+    public async Task ADownloadIsListedOnceWithItsNameSourceAndPageAndShowsProgressUntilItCompletes()
+    {
+        var handler = new GatedPayloadHandler(Payload, 1000);
+        var task = RunWith(handler, null);
+
+        var row = await DownloadRows.RowFor(downloads, task);
+        row.ShouldDescribe("o/r linux", "GitHub", new Uri("https://github.com/o/r"));
+        await row.ShouldShowTheFirstPart(handler, Payload.Length);
+
+        handler.Release();
+        await task;
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Completed);
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AHashMismatchAfterTheTransferShowsAFailedRowWithTheReason()
+    {
+        var handler = new GatedPayloadHandler(Payload, 1000);
+        var task = RunWith(handler, OtherDigest);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, Payload.Length);
+
+        handler.Release();
+        var act = async () => await task;
+        await act.Should().ThrowAsync<ReleaseAssetIntegrityException>();
+
+        await DownloadRows.Eventually(() => row.Status.Value == JobStatus.Failed);
+        await DownloadRows.Eventually(() => row.FailureReason.Value is not null);
+        row.FailureReason.Value.Should().Contain("SHA-256 mismatch");
+        DownloadRows.RowsFor(downloads, task).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancellingFromTheDownloadsServiceCancelsTheJobAndItsTransfer()
+    {
+        var handler = new GatedPayloadHandler(Payload, 1000);
+        var task = RunWith(handler, null);
+        var row = await DownloadRows.RowFor(downloads, task);
+        await row.ShouldShowTheFirstPart(handler, Payload.Length);
+
+        downloads.CancelDownload(row);
+
+        var act = async () => await task;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        task.Job.Status.Should().Be(JobStatus.Cancelled);
+        await DownloadRows.Eventually(() => handler.WasCancelled);
     }
 
     public class Startup

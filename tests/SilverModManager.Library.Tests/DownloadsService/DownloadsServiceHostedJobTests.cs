@@ -91,7 +91,8 @@ public class DownloadsServiceHostedJobTests(
         task.Job.AsContext().SetPercent(Size.FromLong(250), Size.FromLong(1000));
 
         await Eventually(() => info.Progress.Value.Value > 0.2);
-        await Eventually(() => info.DownloadedBytes.Value == Size.FromLong(250));
+        await Eventually(() => info.Status.Value == JobStatus.Running);
+        await Eventually(() => info.DownloadedBytes.Value == Size.FromLong(250) && info.FileSize.Value == Size.FromLong(1000));
         info.FileSize.Value.Should().Be(Size.FromLong(1000));
         info.Progress.Value.Value.Should().BeApproximately(0.25, 0.001);
         info.Status.Value.Should().Be(JobStatus.Running);

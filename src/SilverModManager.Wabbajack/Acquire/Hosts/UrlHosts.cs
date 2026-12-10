@@ -29,8 +29,8 @@ internal sealed class MediaFireHost : IUrlDownloader
         return segments.Length >= 2 && segments[0] is "file" or "file_premium" or "download";
     }
 
-    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
-        => MediaFireDownloadJob.Create(provider, url, fileName, destination);
+    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
+        => MediaFireDownloadJob.Create(provider, url, fileName, destination, groupName);
 }
 
 /// <summary>ModDB files, fetched by <see cref="ModDbDownloadJob"/>.</summary>
@@ -49,8 +49,8 @@ internal sealed class ModDbHost : IUrlDownloader
         return segments.Length >= 4 && segments[2] is "downloads" or "addons";
     }
 
-    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
-        => ModDbDownloadJob.Create(provider, url, fileName, destination);
+    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
+        => ModDbDownloadJob.Create(provider, url, fileName, destination, groupName);
 }
 
 /// <summary>MEGA files, fetched by <see cref="MegaDownloadJob"/>.</summary>
@@ -60,8 +60,8 @@ internal sealed class MegaHost : IUrlDownloader
 
     public bool CanFetch(Uri url) => MegaLink.TryParse(url, out _);
 
-    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
-        => MegaDownloadJob.Create(provider, url, fileName, destination);
+    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
+        => MegaDownloadJob.Create(provider, url, fileName, destination, groupName);
 }
 
 /// <summary>Google Drive files, fetched by <see cref="GoogleDriveDownloadJob"/>.</summary>
@@ -71,9 +71,9 @@ internal sealed class GoogleDriveHost : IUrlDownloader
 
     public bool CanFetch(Uri url) => TryGetFileId(url, out _);
 
-    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
+    public IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
         => TryGetFileId(url, out var id)
-            ? GoogleDriveDownloadJob.Create(provider, id, fileName, destination)
+            ? GoogleDriveDownloadJob.Create(provider, id, fileName, destination, groupName)
             : throw new ArgumentException($"{HostTransfer.Plain(url)} is not a Google Drive file link", nameof(url));
 
     // /file/d/<id>/view, /open?id=<id>, /uc?id=<id> and the download host's /download?id=<id>. A folder, or a

@@ -96,14 +96,16 @@ internal sealed class FakeDownloadJobs(IServiceProvider provider) : IArchiveDown
     public Dictionary<FileIdentity, byte[]> Partials { get; } = new();
     public List<ArchiveState> Requested { get; } = [];
     public List<AbsolutePath> Destinations { get; } = [];
+    public List<string?> GroupNames { get; } = [];
 
     /// <summary>When set, every download waits for this task to complete before writing its bytes.</summary>
     public Task? Gate { get; set; }
 
-    public Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken)
+    public Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken, string? groupName = null)
     {
         lock (Requested) Requested.Add(row.State);
         lock (Destinations) Destinations.Add(destination);
+        lock (GroupNames) GroupNames.Add(groupName);
         var job = new FakeDownloadJob
         {
             Destination = destination,

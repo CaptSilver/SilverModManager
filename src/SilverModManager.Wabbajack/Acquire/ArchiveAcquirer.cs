@@ -14,6 +14,7 @@ using SilverModManager.Sdk.Library;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.Wabbajack.Acquire.Hosts;
 using SilverModManager.Wabbajack.Format;
+using SilverModManager.Wabbajack.Models;
 using SilverModManager.Wabbajack.Library;
 
 namespace SilverModManager.Wabbajack.Acquire;
@@ -52,6 +53,8 @@ public sealed class ArchiveAcquirer(
         public readonly LibraryFileId? Modlist = modlist;
         public readonly int Total = total;
         public readonly long Started = started;
+        /// <summary>The list's name, which the Downloads page groups the run's archives under; null when the run is not for a list in the library.</summary>
+        public string? GroupName;
         public int Finished;
         public long Bytes;
         public bool IsRunning = true;
@@ -222,7 +225,7 @@ public sealed class ArchiveAcquirer(
         using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cancellationToken = runCancellation.Token;
 
-        var state = new RunState(modlist, indexes.Length, time.GetTimestamp());
+        var state = new RunState(modlist, indexes.Length, time.GetTimestamp()) { GroupName = ModlistName(modlist) };
         lock (_lock)
         {
             _state = state;
@@ -280,7 +283,7 @@ public sealed class ArchiveAcquirer(
         try
         {
             await using var destination = temporaryFileManager.CreateFile();
-            job = await downloadJobs.Create(row, destination.Path, cancellationToken);
+            job = await downloadJobs.Create(row, destination.Path, cancellationToken, state.GroupName);
             // The job runs on the job monitor, not on this token, so stopping the run has to stop the transfer itself.
             await using var stopTransfer = cancellationToken.Register(() => job.Job.AsContext().Cancel());
             var file = await library.AddDownload(job, new ModlistAcquisition(modlist, logger));
@@ -320,6 +323,9 @@ public sealed class ArchiveAcquirer(
             Record(state, s => s.Failures.Add(new DownloadFailure(row.Archive.Name, e.Message)));
         }
     }
+
+    private string? ModlistName(LibraryFileId? modlist)
+        => modlist is { } id && WabbajackModlistLibraryFile.Load(connection.Db, id) is { } file && file.IsValid() ? file.Name : null;
 
     public int OpenNext(int count) => OpenPages(count, static row => row.State == ArchiveState.Browser && row.Page is not null, reopen: false);
 

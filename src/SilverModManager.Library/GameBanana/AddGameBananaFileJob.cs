@@ -2,6 +2,7 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NexusMods.Paths;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Library.GameBanana;
 using SilverModManager.Networking.GameBanana.DTOs;
@@ -23,7 +24,7 @@ namespace SilverModManager.Library;
 /// both digests of the file.
 /// </remarks>
 [PublicAPI]
-public class AddGameBananaFileJob : IJobDefinitionWithStart<AddGameBananaFileJob, GameBananaLibraryFile.ReadOnly>
+public class AddGameBananaFileJob : IJobDefinitionWithStart<AddGameBananaFileJob, GameBananaLibraryFile.ReadOnly>, IListedDownload
 {
     /// <summary>The mod page's id, or zero when the file was fetched by its id alone.</summary>
     public required long ModId { get; init; }
@@ -48,6 +49,20 @@ public class AddGameBananaFileJob : IJobDefinitionWithStart<AddGameBananaFileJob
 
     /// <summary>The digest the downloaded bytes must have, if one is already pinned.</summary>
     public Sha256Value? ExpectedSha256 { get; init; }
+
+    private readonly ReportedDownloadState _state = new();
+
+    /// <inheritdoc/>
+    public IPublicJobStateData? GetJobStateData() => _state;
+
+    /// <inheritdoc/>
+    public string DisplayName => File.FileName;
+
+    /// <inheritdoc/>
+    public string SourceName => "GameBanana";
+
+    /// <inheritdoc/>
+    public Uri? PageUri => Page;
 
     private HttpClient Client { get; }
     private IServiceProvider ServiceProvider { get; }
@@ -124,13 +139,7 @@ public class AddGameBananaFileJob : IJobDefinitionWithStart<AddGameBananaFileJob
                 Client = Client,
                 Logger = ServiceProvider.GetRequiredService<ILogger<HttpDownloadJob>>(),
             };
-            var monitor = ServiceProvider.GetRequiredService<IJobMonitor>();
-            var downloading = monitor.Begin<HttpDownloadJob, AbsolutePath>(download);
-            // The download is a job of its own, so cancelling this one doesn't reach it unless passed on.
-            await using (context.CancellationToken.Register(() => monitor.Cancel(downloading)))
-            {
-                await downloading;
-            }
+            await InnerDownload.Run(context, download, _state);
 
             if (listedMd5 is { } expectedMd5)
             {

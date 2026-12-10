@@ -82,6 +82,33 @@ public class FetchedArchiveTests(ITestOutputHelper helper) : AcquireTestBase<Fet
     }
 
     [Fact]
+    public async Task ADownloadIsStartedUnderTheNameOfTheListItIsFetchedFor()
+    {
+        using var page = Acquirer.Attach();
+        var entry = Named(new HttpState(new Uri(Mirror, "a.7z"), []), Content);
+        var modlist = await AddModlist(entry);
+        Jobs.Content[entry.XxHash64] = Content;
+
+        await Acquirer.Run(new ArchivePlan([new ArchivePlanRow(entry, ArchiveState.Automatic, null, null, null)], modlist), null, CancellationToken.None);
+
+        var name = WabbajackModlistLibraryFile.Load(Connection.Db, modlist.Value).Name;
+        name.Should().NotBeNullOrEmpty();
+        Jobs.GroupNames.Should().Equal(name);
+    }
+
+    [Fact]
+    public async Task ADownloadWithoutAListIsStartedWithoutAGroup()
+    {
+        using var page = Acquirer.Attach();
+        var entry = Named(new HttpState(new Uri(Mirror, "a.7z"), []), Content);
+        Jobs.Content[entry.XxHash64] = Content;
+
+        await Acquirer.Run(new ArchivePlan([new ArchivePlanRow(entry, ArchiveState.Automatic, null, null, null)]), null, CancellationToken.None);
+
+        Jobs.GroupNames.Should().Equal([null]);
+    }
+
+    [Fact]
     public async Task ADownloadWhoseBytesDoNotMatchIsNotMarked()
     {
         using var page = Acquirer.Attach();

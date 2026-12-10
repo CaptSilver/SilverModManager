@@ -50,6 +50,9 @@ public abstract record HostedDownloadJob : ITrackedDownloadJob
     /// <summary>The archive's name in the list, used for the library file when the host does not say better.</summary>
     public string? FileName { get; init; }
 
+    /// <summary>The modlist the archive is fetched for, which the Downloads page groups it under; null when it stands alone.</summary>
+    public string? GroupName { get; init; }
+
     /// <summary>How many times a flaky request is made before the download is given up.</summary>
     public int Attempts { get; init; } = 6;
 

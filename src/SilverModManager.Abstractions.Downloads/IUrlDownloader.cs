@@ -17,6 +17,9 @@ public interface IUrlDownloader
     /// <summary>Whether <paramref name="url"/> has the shape of a file this host's job can resolve. A false is not a promise that the fetch works, only that it is worth trying.</summary>
     bool CanFetch(Uri url);
 
-    /// <summary>Starts the host's job for <paramref name="url"/>, which <see cref="CanFetch"/> accepted.</summary>
-    IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination);
+    /// <summary>
+    /// Starts the host's job for <paramref name="url"/>, which <see cref="CanFetch"/> accepted. <paramref name="groupName"/> is what the
+    /// download is part of, such as a modlist's name, and null when it stands alone.
+    /// </summary>
+    IJobTask<IDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null);
 }

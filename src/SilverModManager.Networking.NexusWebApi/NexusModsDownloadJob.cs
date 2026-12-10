@@ -18,6 +18,9 @@ public class NexusModsDownloadJob : INexusModsDownloadJob, IJobDefinitionWithSta
     public required NexusModsFileMetadata.ReadOnly FileMetadata { get; init; }
 
     /// <inheritdoc/>
+    public string? GroupName { get; init; }
+
+    /// <inheritdoc/>
     public AbsolutePath Destination => HttpDownloadJob.JobDefinition.Destination;
 
     /// <inheritdoc/>
@@ -35,7 +38,8 @@ public class NexusModsDownloadJob : INexusModsDownloadJob, IJobDefinitionWithSta
     public static IJobTask<NexusModsDownloadJob, AbsolutePath> Create(
         IServiceProvider provider,
         IJobTask<HttpDownloadJob, AbsolutePath> httpDownloadJob,
-        NexusModsFileMetadata.ReadOnly fileMetadata)
+        NexusModsFileMetadata.ReadOnly fileMetadata,
+        string? groupName = null)
     {
         var monitor = provider.GetRequiredService<IJobMonitor>();
         var job = new NexusModsDownloadJob
@@ -43,6 +47,7 @@ public class NexusModsDownloadJob : INexusModsDownloadJob, IJobDefinitionWithSta
             Logger = provider.GetRequiredService<ILogger<NexusModsDownloadJob>>(),
             HttpDownloadJob = httpDownloadJob,
             FileMetadata = fileMetadata,
+            GroupName = groupName,
         };
 
         return monitor.Begin<NexusModsDownloadJob, AbsolutePath>(job);

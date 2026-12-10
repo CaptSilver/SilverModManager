@@ -77,4 +77,18 @@ public class NexusModsDownloadJobNamingTests(IServiceProvider serviceProvider, I
         libraryFile.FileName.ToString().Should().Be("Optional File");
         libraryFile.AsLibraryItem().Name.Should().Be("Optional File");
     }
+
+    [Fact]
+    public async Task ADownloadMadeForAModlistCarriesItsNameAsTheGroup()
+    {
+        using var server = new SingleFileServer("archive bytes"u8.ToArray());
+        var metadata = await SeedFile(modNumber: 9021, fileNumber: 9022, displayName: "Grouped File");
+        await using var destination = temporaryFileManager.CreateFile();
+        var httpJob = HttpDownloadJob.Create(serviceProvider, server.Uri, new Uri("https://www.nexusmods.com/skyrimspecialedition/mods/1"), destination.Path);
+
+        var nexusJob = NexusModsDownloadJob.Create(serviceProvider, httpJob, metadata, "Some Modlist");
+
+        nexusJob.JobDefinition.GroupName.Should().Be("Some Modlist");
+        await nexusJob;
+    }
 }

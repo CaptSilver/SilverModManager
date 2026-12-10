@@ -1,6 +1,7 @@
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.HttpDownloader;
 using SilverModManager.Networking.Thunderstore;
@@ -22,7 +23,7 @@ namespace SilverModManager.Library;
 /// (trust on first use).
 /// </remarks>
 [PublicAPI]
-public class ThunderstoreDownloadJob : IJobDefinitionWithStart<ThunderstoreDownloadJob, ThunderstoreLibraryFile.ReadOnly>
+public class ThunderstoreDownloadJob : IJobDefinitionWithStart<ThunderstoreDownloadJob, ThunderstoreLibraryFile.ReadOnly>, IListedDownload
 {
     public required ThunderstoreVersionRef Version { get; init; }
 
@@ -49,6 +50,20 @@ public class ThunderstoreDownloadJob : IJobDefinitionWithStart<ThunderstoreDownl
     /// The package's page in the community, which the download records as where the file came from.
     /// </summary>
     internal Uri DownloadPageUri => ThunderstoreUrls.PackagePage(Community, Version.Package);
+
+    private readonly ReportedDownloadState _state = new();
+
+    /// <inheritdoc/>
+    public IPublicJobStateData? GetJobStateData() => _state;
+
+    /// <inheritdoc/>
+    public string DisplayName => Version.ArchiveFileName;
+
+    /// <inheritdoc/>
+    public string SourceName => "Thunderstore";
+
+    /// <inheritdoc/>
+    public Uri? PageUri => DownloadPageUri;
 
     internal ThunderstoreDownloadJob(IServiceProvider serviceProvider, IThunderstoreApi api, HttpClient client)
     {
@@ -115,13 +130,7 @@ public class ThunderstoreDownloadJob : IJobDefinitionWithStart<ThunderstoreDownl
                 Client = Client,
                 Logger = ServiceProvider.GetRequiredService<ILogger<HttpDownloadJob>>(),
             };
-            var monitor = ServiceProvider.GetRequiredService<IJobMonitor>();
-            var downloading = monitor.Begin<HttpDownloadJob, AbsolutePath>(download);
-            // The download is a job of its own, so cancelling this one doesn't reach it unless passed on.
-            await using (context.CancellationToken.Register(() => monitor.Cancel(downloading)))
-            {
-                await downloading;
-            }
+            await InnerDownload.Run(context, download, _state);
 
             var actual = await FileHashing.Sha256(downloaded, context.CancellationToken);
 

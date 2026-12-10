@@ -46,10 +46,10 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
     {
         // TODO: Restore completed downloads from persistent storage on application boot.
 
-        // Monitor every tracked download job (Nexus Mods and the file hosts a modlist's archives come from) and
+        // Monitor every listed download job (Nexus Mods, the file hosts a modlist's archives come from, and the sources that add a library file of their own) and
         // transform them into DownloadInfo. Completed and failed downloads are kept in the cache when the
         // JobMonitor removes them, so they stay on the page.
-        _jobMonitor.GetObservableChangeSet<ITrackedDownloadJob>()
+        _jobMonitor.GetObservableChangeSet<IListedDownload>()
             .Subscribe(changes =>
             {
                 _downloadCache.Edit(updater =>
@@ -61,7 +61,7 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
                             case ChangeReason.Add:
                             case ChangeReason.Update:
                             case ChangeReason.Refresh:
-                                var trackedJob = (ITrackedDownloadJob)change.Current.Definition;
+                                var trackedJob = (IListedDownload)change.Current.Definition;
                                 var transferJob = TransferJobOf(change.Current);
                                 var downloadInfo = CreateDownloadInfo(trackedJob, transferJob, change.Current.Id);
                                 updater.AddOrUpdate(downloadInfo, change.Current.Id);
@@ -145,7 +145,7 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
     /// (the HTTP job inside a Nexus Mods download). It reports the progress and takes pause, resume and cancel.
     /// </summary>
     private static IJob TransferJobOf(IJob job) =>
-        job.Definition is ITrackedDownloadJob { Transfer: { } transfer } ? transfer.Job : job;
+        job.Definition is IListedDownload { Transfer: { } transfer } ? transfer.Job : job;
 
     private JobId ResolveToTransferJobId(DownloadInfo downloadInfo)
     {
@@ -195,7 +195,7 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
             _jobMonitor.Cancel(ResolveToTransferJobId(download));
     }
     
-    private DownloadInfo CreateDownloadInfo(ITrackedDownloadJob trackedJob, IJob transferJob, JobId currentId)
+    private DownloadInfo CreateDownloadInfo(IListedDownload trackedJob, IJob transferJob, JobId currentId)
     {
         var info = new DownloadInfo 
         { 
@@ -283,7 +283,7 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
     }
 
     // Helper methods
-    private static string ExtractName(ITrackedDownloadJob trackedJob)
+    private static string ExtractName(IListedDownload trackedJob)
     {
         var name = trackedJob.DisplayName;
         if (!string.IsNullOrEmpty(name))
@@ -293,7 +293,7 @@ public sealed class DownloadsService : IDownloadsService, IDisposable
         // starting and a modlist archive carries its name, however; as a precaution; we provide a fallback here.
 
         // Fallback to destination filename as absolute last resort.
-        var destination = trackedJob.Destination;
+        var destination = (trackedJob as IDownloadJob)?.Destination ?? default;
         if (destination == default(AbsolutePath))
             return UnknownDownloadName;
 

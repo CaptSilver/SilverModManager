@@ -2,6 +2,7 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NexusMods.Paths;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.Networking.HttpDownloader;
 using SilverModManager.Networking.ModIo;
 using SilverModManager.Sdk.Errors;
@@ -22,7 +23,7 @@ namespace SilverModManager.Library;
 /// lists can expire: build the job from a listing that was just read.
 /// </remarks>
 [PublicAPI]
-public class AddModIoFileJob : IJobDefinitionWithStart<AddModIoFileJob, ModIoLibraryFile.ReadOnly>
+public class AddModIoFileJob : IJobDefinitionWithStart<AddModIoFileJob, ModIoLibraryFile.ReadOnly>, IListedDownload
 {
     /// <summary>mod.io's id for the game the mod belongs to.</summary>
     public required uint GameId { get; init; }
@@ -44,6 +45,20 @@ public class AddModIoFileJob : IJobDefinitionWithStart<AddModIoFileJob, ModIoLib
 
     /// <summary>The digest the downloaded bytes must have, if one is already pinned.</summary>
     public Sha256Value? ExpectedSha256 { get; init; }
+
+    private readonly ReportedDownloadState _state = new();
+
+    /// <inheritdoc/>
+    public IPublicJobStateData? GetJobStateData() => _state;
+
+    /// <inheritdoc/>
+    public string DisplayName => File.FileName;
+
+    /// <inheritdoc/>
+    public string SourceName => "mod.io";
+
+    /// <inheritdoc/>
+    public Uri? PageUri => Page;
 
     private HttpClient Client { get; }
     private IServiceProvider ServiceProvider { get; }
@@ -95,13 +110,7 @@ public class AddModIoFileJob : IJobDefinitionWithStart<AddModIoFileJob, ModIoLib
                 Client = Client,
                 Logger = ServiceProvider.GetRequiredService<ILogger<HttpDownloadJob>>(),
             };
-            var monitor = ServiceProvider.GetRequiredService<IJobMonitor>();
-            var downloading = monitor.Begin<HttpDownloadJob, AbsolutePath>(job);
-            // The download is a job of its own, so cancelling this one doesn't reach it unless passed on.
-            await using (context.CancellationToken.Register(() => monitor.Cancel(downloading)))
-            {
-                await downloading;
-            }
+            await InnerDownload.Run(context, job, _state);
 
             await context.YieldAsync();
             return await ModIoFiles.VerifyAndAdd(ServiceProvider, downloaded, File, GameId, ModId, DateUpdated, ExpectedSha256, Acquisition, context.CancellationToken);

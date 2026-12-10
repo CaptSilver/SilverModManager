@@ -10,7 +10,8 @@ namespace SilverModManager.Wabbajack.Gallery;
 /// <summary>Starts the download of a <c>.wabbajack</c> file named by a gallery entry.</summary>
 public interface IModlistDownloadJobs
 {
-    IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, AbsolutePath destination);
+    /// <summary>Starts the download of the file at <paramref name="url"/>, listed on the Downloads page as <paramref name="name"/>.</summary>
+    IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, string name, AbsolutePath destination);
 }
 
 /// <summary>
@@ -19,10 +20,10 @@ public interface IModlistDownloadJobs
 /// </summary>
 public sealed class ModlistDownloadJobs(IServiceProvider provider) : IModlistDownloadJobs
 {
-    public IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, AbsolutePath destination)
+    public IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, string name, AbsolutePath destination)
         => IsWabbajackCdn(url)
-            ? WabbajackCdnDownloadJob.Create(provider, url, destination)
-            : HttpDownloadJob.Create(provider, url, new Uri(url.GetLeftPart(UriPartial.Path)), destination);
+            ? WabbajackCdnDownloadJob.Create(provider, url, destination, name)
+            : TrackedHttpDownloadJob.Create(provider, url, name, destination);
 
     internal static bool IsWabbajackCdn(Uri url)
         => WabbajackCdnDownloadJob.DomainRemaps.ContainsKey(url.Host)

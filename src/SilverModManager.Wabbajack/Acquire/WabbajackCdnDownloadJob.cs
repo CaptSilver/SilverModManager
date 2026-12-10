@@ -53,6 +53,9 @@ public sealed record WabbajackCdnDownloadJob : IJobDefinitionWithStart<Wabbajack
     /// <summary>The archive's name in the list; the definition's own name is preferred once it is read.</summary>
     public string? FileName { get; init; }
 
+    /// <summary>The modlist the archive is fetched for, which the Downloads page groups it under; null when it stands alone.</summary>
+    public string? GroupName { get; init; }
+
     /// <summary>How many bytes of how many have been written, which is how the Downloads page shows the size.</summary>
     public ReportedDownloadState State { get; } = new();
 
@@ -82,7 +85,7 @@ public sealed record WabbajackCdnDownloadJob : IJobDefinitionWithStart<Wabbajack
 
     private string? _originalFileName;
 
-    public static IJobTask<WabbajackCdnDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri cdnUrl, AbsolutePath destination, string? fileName = null)
+    public static IJobTask<WabbajackCdnDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri cdnUrl, AbsolutePath destination, string? fileName = null, string? groupName = null)
     {
         var job = new WabbajackCdnDownloadJob
         {
@@ -90,6 +93,7 @@ public sealed record WabbajackCdnDownloadJob : IJobDefinitionWithStart<Wabbajack
             Logger = provider.GetRequiredService<ILogger<WabbajackCdnDownloadJob>>(),
             Url = cdnUrl,
             FileName = fileName,
+            GroupName = groupName,
             Destination = destination,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<WabbajackCdnDownloadJob, AbsolutePath>(job);

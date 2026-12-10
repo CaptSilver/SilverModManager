@@ -1,7 +1,15 @@
 using System.Net;
+using DynamicData;
+using NSubstitute;
+using NSubstitute.Extensions;
+using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Networking.NexusWebApi;
+using SilverModManager.Sdk.Jobs;
+using SilverModManager.Wabbajack.Gallery;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using SilverModManager.Abstractions.Downloads;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Networking.Forums;
 using SilverModManager.Networking.Forums.Auth;
@@ -20,6 +28,7 @@ public class ArchiveDownloadJobsTests(ITestOutputHelper helper) : AcquireTestBas
 {
     private static readonly byte[] PlainBytes = "served by a plain file host"u8.ToArray();
     private static readonly Uri PlainUrl = new("https://files.test/mods/plain.7z");
+    private static readonly Uri SlowUrl = new("https://slow.test/mods/slow.7z");
     private static readonly Uri CdnUrl = new("https://authored-files.wabbajack.org/Some%20Mod-123-1-0.7z_abc");
 
     private static readonly byte[] ForumBytes = "served by a forum's file host"u8.ToArray();
@@ -60,9 +69,170 @@ public class ArchiveDownloadJobsTests(ITestOutputHelper helper) : AcquireTestBas
         var file = await LibraryService.AddDownload(job, UnassignedAcquisition.Instance);
 
         file.XxHash64Identity().Should().Be(Hash64(PlainBytes));
-        var http = job.JobDefinition.Should().BeOfType<HttpDownloadJob>().Subject;
+        var http = job.JobDefinition.Should().BeOfType<TrackedHttpDownloadJob>().Subject;
         http.Uri.Should().Be(PlainUrl);
         http.DownloadPageUri.Should().Be(PlainUrl);
+    }
+
+    [Fact]
+    public async Task AnHttpRowIsListedUnderTheArchivesNameItsHostAndItsModlist()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(AutomaticRow(new HttpState(new Uri(PlainUrl + "?key=secret"), [])), destination.Path, CancellationToken.None, "Some Modlist");
+        await LibraryService.AddDownload(job, UnassignedAcquisition.Instance);
+
+        var listed = job.JobDefinition.Should().BeAssignableTo<ITrackedDownloadJob>().Subject;
+        listed.DisplayName.Should().Be("archive.7z");
+        listed.SourceName.Should().Be("files.test");
+        listed.PageUri.Should().Be(PlainUrl);
+        listed.GroupName.Should().Be("Some Modlist");
+        listed.SupportsPausing.Should().BeTrue("the transfer is the base HTTP job, which pauses");
+        listed.Transfer.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ACdnRowCarriesItsModlistAsTheGroup()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(AutomaticRow(new WabbajackCdnState(CdnUrl)), destination.Path, CancellationToken.None, "Some Modlist");
+        await LibraryService.AddDownload(job, UnassignedAcquisition.Instance);
+
+        job.JobDefinition.Should().BeAssignableTo<ITrackedDownloadJob>().Which.GroupName.Should().Be("Some Modlist");
+    }
+
+    [Fact]
+    public async Task AHostRowCarriesItsModlistAsTheGroup()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var started = await Jobs.Create(AutomaticRow(new MediaFireState(new Uri("https://www.mediafire.com/file/abc123xyz/Some_Mod.7z/file"))), destination.Path, CancellationToken.None, "Some Modlist");
+
+        started.JobDefinition.Should().BeAssignableTo<ITrackedDownloadJob>().Which.GroupName.Should().Be("Some Modlist");
+        var act = async () => await LibraryService.AddDownload(started, UnassignedAcquisition.Instance);
+        await act.Should().ThrowAsync<Exception>();
+    }
+
+    [Fact]
+    public async Task AForumRowCarriesItsModlistAsTheGroup()
+    {
+        await SignedIn();
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(ForumRow(new LoversLabState(null, "mod.7z", 42, false)), destination.Path, CancellationToken.None, "Some Modlist");
+        await LibraryService.AddDownload(job, UnassignedAcquisition.Instance);
+
+        job.JobDefinition.Should().BeAssignableTo<ITrackedDownloadJob>().Which.GroupName.Should().Be("Some Modlist");
+    }
+
+    [Fact]
+    public async Task ANexusRowCarriesItsModlistAsTheGroup()
+    {
+        string? seen = "not asked";
+        var library = Substitute.ForPartsOf<NexusModsLibrary>(ServiceProvider);
+        library.Configure().CreateDownloadJob(default, default, default, default, default, default, Arg.Any<string?>())
+            .ReturnsForAnyArgs(call =>
+            {
+                seen = call.ArgAt<string?>(6);
+                return Substitute.For<IJobTask<NexusModsDownloadJob, AbsolutePath>>();
+            });
+        var jobs = new ArchiveDownloadJobs(ServiceProvider, library, ServiceProvider.GetRequiredService<IGameDomainToGameIdMappingCache>(),
+            ServiceProvider.GetRequiredService<ForumFilesClient>(), ServiceProvider.GetRequiredService<UrlDownloaders>());
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        await jobs.Create(AutomaticRow(new NexusState("SkyrimSpecialEdition", 1, 2, null, null, null, false)), destination.Path, CancellationToken.None, "Some Modlist");
+
+        seen.Should().Be("Some Modlist");
+    }
+
+    [Fact]
+    public async Task AGalleryDownloadFromAPlainHostIsListedUnderTheEntrysTitle()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = new ModlistDownloadJobs(ServiceProvider).Create(PlainUrl, "Some Gallery List", destination.Path);
+        await job;
+
+        var listed = job.JobDefinition.Should().BeOfType<TrackedHttpDownloadJob>().Subject;
+        listed.DisplayName.Should().Be("Some Gallery List");
+        listed.Uri.Should().Be(PlainUrl);
+    }
+
+    [Fact]
+    public async Task AGalleryDownloadFromTheWabbajackCdnIsAJobOfTheCdn()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = new ModlistDownloadJobs(ServiceProvider).Create(CdnUrl, "Some Gallery List", destination.Path);
+        await job;
+
+        job.JobDefinition.Should().BeOfType<WabbajackCdnDownloadJob>();
+    }
+
+    private static async Task<T> Eventually<T>(Func<T?> probe) where T : class
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < until)
+        {
+            if (probe() is { } found) return found;
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("The condition did not hold in time");
+    }
+
+    private static async Task<DownloadInfo> RowFor(IDownloadsService downloads, IJobTask task)
+    {
+        using var all = downloads.AllDownloads.AsObservableCache();
+        return await Eventually(() => all.Items.SingleOrDefault(d => d.Id == task.Job.Id));
+    }
+
+    [Fact]
+    public async Task APlainHttpArchiveIsListedAsOneRowThatRunsToCompleted()
+    {
+        // The page only lists what it saw start, so it has to exist before the job does.
+        var downloads = ServiceProvider.GetRequiredService<IDownloadsService>();
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(AutomaticRow(new HttpState(PlainUrl, [])), destination.Path, CancellationToken.None, "Some Modlist");
+        var row = await RowFor(downloads, job);
+        await job;
+
+        row.Name.Value.Should().Be("archive.7z");
+        row.SourceName.Value.Should().Be("files.test");
+        row.GroupName.Value.Should().Be("Some Modlist");
+        row.DownloadPageUri.Value.Value.Should().Be(PlainUrl);
+        row.SupportsPausing.Value.Should().BeTrue();
+        await Eventually(() => row.Status.Value == JobStatus.Completed ? row : null);
+    }
+
+    [Fact]
+    public async Task CancellingAPlainHttpArchiveFromTheDownloadsServiceCancelsItsTransfer()
+    {
+        var downloads = ServiceProvider.GetRequiredService<IDownloadsService>();
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(AutomaticRow(new HttpState(SlowUrl, [])), destination.Path, CancellationToken.None, "Some Modlist");
+        var row = await RowFor(downloads, job);
+        await Eventually(() => row.Status.Value == JobStatus.Running ? row : null);
+
+        downloads.CancelDownload(row);
+
+        var act = async () => await job;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        job.Job.Status.Should().Be(JobStatus.Cancelled);
+        await Eventually(() => row.Status.Value == JobStatus.Cancelled ? row : null);
+    }
+
+    [Fact]
+    public async Task AnArchiveWithoutAModlistHasNoGroup()
+    {
+        await using var destination = TemporaryFileManager.CreateFile();
+
+        var job = await Jobs.Create(AutomaticRow(new HttpState(PlainUrl, [])), destination.Path, CancellationToken.None);
+        await LibraryService.AddDownload(job, UnassignedAcquisition.Instance);
+
+        job.JobDefinition.Should().BeAssignableTo<ITrackedDownloadJob>().Which.GroupName.Should().BeNull();
     }
 
     [Fact]
@@ -219,6 +389,10 @@ public class ArchiveDownloadJobsTests(ITestOutputHelper helper) : AcquireTestBas
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            // Sends a few bytes and then nothing until the request is cancelled.
+            if (request.RequestUri!.Host == SlowUrl.Host)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = StallingContent.After(plain.Take(4).ToArray()) });
+
             if (request.RequestUri!.Host != PlainUrl.Host) return base.SendAsync(request, cancellationToken);
 
             var response = new HttpResponseMessage(HttpStatusCode.OK)

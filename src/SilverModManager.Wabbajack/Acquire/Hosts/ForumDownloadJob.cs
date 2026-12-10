@@ -29,7 +29,7 @@ public sealed record ForumDownloadJob : HostedDownloadJob, IJobDefinitionWithSta
     protected override string HostName => Site.DisplayName();
 
     public static IJobTask<ForumDownloadJob, AbsolutePath> Create(
-        IServiceProvider provider, ForumSite site, Uri page, Uri fileUrl, long size, string fileName, AbsolutePath destination)
+        IServiceProvider provider, ForumSite site, Uri page, Uri fileUrl, long size, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new ForumDownloadJob
         {
@@ -42,6 +42,7 @@ public sealed record ForumDownloadJob : HostedDownloadJob, IJobDefinitionWithSta
             Site = site,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<ForumDownloadJob, AbsolutePath>(job);
     }

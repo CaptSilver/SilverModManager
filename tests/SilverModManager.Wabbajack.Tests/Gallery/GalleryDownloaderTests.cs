@@ -22,11 +22,13 @@ public class GalleryDownloaderTests(IServiceProvider provider, ILibraryService l
     private sealed class FixedDownloads(IServiceProvider provider, byte[] bytes) : IModlistDownloadJobs
     {
         public List<Uri> Requested { get; } = [];
+        public List<string> Names { get; } = [];
         public AbsolutePath? Destination { get; private set; }
 
-        public IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, AbsolutePath destination)
+        public IJobTask<IDownloadJob, AbsolutePath> Create(Uri url, string name, AbsolutePath destination)
         {
             Requested.Add(url);
+            Names.Add(name);
             Destination = destination;
             var job = new FakeDownloadJob { Destination = destination, Bytes = bytes, Gauge = new ConcurrencyGauge() };
             return provider.GetRequiredService<IJobMonitor>().Begin<FakeDownloadJob, AbsolutePath>(job);
@@ -73,6 +75,19 @@ public class GalleryDownloaderTests(IServiceProvider provider, ILibraryService l
         WabbajackModlistLibraryFile.GalleryDownloadUrl.TryGetValue(model, out var recorded).Should().BeTrue();
         recorded.Should().Be(entry.Download!.ToString());
         WabbajackModlistLibraryFile.All(connection.Db).Select(m => m.Id).Should().Contain(model.Id);
+    }
+
+    [Fact]
+    public async Task ADownloadIsListedUnderTheEntrysTitle()
+    {
+        await using var folder = temporaryFileManager.CreateFolder();
+        var bytes = ModlistBytes(folder.Path, "Listed by title");
+        var downloads = new FixedDownloads(provider, bytes);
+        var entry = EntryFor(bytes);
+
+        await Downloader(downloads).Download(entry, TestContext.Current.CancellationToken);
+
+        downloads.Names.Should().Equal(entry.Title);
     }
 
     [Fact]

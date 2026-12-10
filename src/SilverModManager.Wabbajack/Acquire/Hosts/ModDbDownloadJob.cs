@@ -18,7 +18,7 @@ public sealed record ModDbDownloadJob : HostedDownloadJob, IJobDefinitionWithSta
 
     protected override string HostName => "ModDB";
 
-    public static IJobTask<ModDbDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
+    public static IJobTask<ModDbDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new ModDbDownloadJob
         {
@@ -28,6 +28,7 @@ public sealed record ModDbDownloadJob : HostedDownloadJob, IJobDefinitionWithSta
             Url = url,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<ModDbDownloadJob, AbsolutePath>(job);
     }

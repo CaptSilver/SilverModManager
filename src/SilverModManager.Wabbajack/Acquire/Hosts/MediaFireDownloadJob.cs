@@ -15,7 +15,7 @@ public sealed record MediaFireDownloadJob : HostedDownloadJob, IJobDefinitionWit
 {
     protected override string HostName => "MediaFire";
 
-    public static IJobTask<MediaFireDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination)
+    public static IJobTask<MediaFireDownloadJob, AbsolutePath> Create(IServiceProvider provider, Uri url, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new MediaFireDownloadJob
         {
@@ -25,6 +25,7 @@ public sealed record MediaFireDownloadJob : HostedDownloadJob, IJobDefinitionWit
             Url = url,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<MediaFireDownloadJob, AbsolutePath>(job);
     }

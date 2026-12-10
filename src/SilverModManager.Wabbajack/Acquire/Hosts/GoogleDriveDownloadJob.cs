@@ -21,7 +21,7 @@ public sealed record GoogleDriveDownloadJob : HostedDownloadJob, IJobDefinitionW
 
     protected override string HostName => "Google Drive";
 
-    public static IJobTask<GoogleDriveDownloadJob, AbsolutePath> Create(IServiceProvider provider, string fileId, string fileName, AbsolutePath destination)
+    public static IJobTask<GoogleDriveDownloadJob, AbsolutePath> Create(IServiceProvider provider, string fileId, string fileName, AbsolutePath destination, string? groupName = null)
     {
         var job = new GoogleDriveDownloadJob
         {
@@ -32,6 +32,7 @@ public sealed record GoogleDriveDownloadJob : HostedDownloadJob, IJobDefinitionW
             FileId = fileId,
             FileName = fileName,
             Destination = destination,
+            GroupName = groupName,
         };
         return provider.GetRequiredService<IJobMonitor>().Begin<GoogleDriveDownloadJob, AbsolutePath>(job);
     }

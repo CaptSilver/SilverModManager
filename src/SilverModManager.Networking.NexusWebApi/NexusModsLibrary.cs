@@ -213,15 +213,18 @@ public partial class NexusModsLibrary
     }
 
     /// <summary>
-    /// Given a mod ID, file ID, and game domain, create a download job
+    /// Given a mod ID, file ID, and game domain, create a download job. <paramref name="groupName"/> is what the download is
+    /// part of, such as a modlist's name, and null when it stands alone. Virtual so a test can see what a caller passes
+    /// without a Nexus Mods account behind it.
     /// </summary>
-    public async Task<IJobTask<NexusModsDownloadJob, AbsolutePath>> CreateDownloadJob(
+    public virtual async Task<IJobTask<NexusModsDownloadJob, AbsolutePath>> CreateDownloadJob(
         AbsolutePath destination,
         NexusModsGameId nexusModsGameId,
         ModId modId,
         FileId fileId,
         Optional<(NXMKey, DateTime)> nxmData = default,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? groupName = null)
     {
         var modPage = await GetOrAddModPage(modId, nexusModsGameId, cancellationToken);
         var file = await GetOrAddFile(fileId, modPage, cancellationToken);
@@ -230,7 +233,7 @@ public partial class NexusModsLibrary
 
         var domain = _mappingCache[nexusModsGameId];
         var httpJob = HttpDownloadJob.Create(_serviceProvider, uri, NexusModsUrlBuilder.GetModUri(domain, modId), destination);
-        var nexusJob = NexusModsDownloadJob.Create(_serviceProvider, httpJob, file);
+        var nexusJob = NexusModsDownloadJob.Create(_serviceProvider, httpJob, file, groupName);
 
         return nexusJob;
     }

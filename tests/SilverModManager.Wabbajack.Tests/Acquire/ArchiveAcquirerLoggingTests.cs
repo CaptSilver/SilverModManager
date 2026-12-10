@@ -84,9 +84,9 @@ public class ArchiveAcquirerLoggingTests(ITestOutputHelper helper) : AcquireTest
     {
         public FakeDownloadJobs Fake { get; } = new(provider);
 
-        public async Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken)
+        public async Task<IJobTask<IDownloadJob, AbsolutePath>> Create(ArchivePlanRow row, AbsolutePath destination, CancellationToken cancellationToken, string? groupName = null)
         {
-            if (row.Archive.State is not ModDbState moddb) return await Fake.Create(row, destination, cancellationToken);
+            if (row.Archive.State is not ModDbState moddb) return await Fake.Create(row, destination, cancellationToken, groupName);
             var job = new ModDbDownloadJob
             {
                 Client = new HttpClient(new FakeHost((_, _) => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound))),
