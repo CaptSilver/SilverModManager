@@ -1,6 +1,7 @@
 using System.Reactive.Linq;
 using DynamicData.Kernel;
 using SilverModManager.Abstractions.Library;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Networking.NexusWebApi;
@@ -85,8 +86,11 @@ internal sealed class NexusModSource(
     // The Nexus check is global, not per game.
     public IObservable<bool> ObserveHasAnyUpdates(IGameData game) => modUpdateService.HasAnyUpdatesObservable();
 
-    // A free account only gets links to the website's download page; nothing in a loadout is swapped.
-    public bool WillReplace(ModUpdateRequest request) => request.Replace && loginManager.IsPremium;
+    // A free account only gets links to the website's download page; nothing in a loadout is swapped. Asked the same
+    // way ApplyUpdates asks, since the cached flag reads false for a premium user whose account check is not in yet
+    // and the swap would then happen without the question about the collections it changes.
+    public async ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken)
+        => request.Replace && await NexusAccountLookup.Current(loginManager, cancellationToken) == NexusAccountKind.Premium;
 
     public async ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken)
     {
@@ -95,8 +99,10 @@ internal sealed class NexusModSource(
         foreach (var update in request.Updates.OfType<NexusModUpdate>())
             update.Updates.NewestToCurrentFileMapping(newestToCurrent);
 
-        // A free account can't start a download through the API; the website's download page takes it from there.
-        if (loginManager.IsPremium is false)
+        // A free account can't start a download through the API; the website's download page takes it from there. The
+        // cached flag reads false for a premium user until the first account check is in, so Nexus Mods is asked; when
+        // it does not answer the update stops, since the browser links are for free accounts only.
+        if (await NexusAccountLookup.Current(loginManager, cancellationToken) != NexusAccountKind.Premium)
             return request.MayOpenBrowser ? OpenInBrowser(newestToCurrent.Keys) : ModUpdateOutcome.Nothing with { AccountCannotDownload = true };
 
         var steps = newestToCurrent.Select(pair => new Step(connection, downloader, pair.Key, pair.Value, OnlyUpdateTo(pair.Key, request)));

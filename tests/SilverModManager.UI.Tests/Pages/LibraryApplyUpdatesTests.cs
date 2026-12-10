@@ -295,6 +295,40 @@ public class LibraryApplyUpdatesTests(IServiceProvider provider) : AUiTest(provi
     }
 
     [Fact]
+    public async Task ASourceThatRefusesTheWholeBatch_IsShownAsARefusal_AndTheOtherSourcesStillApply()
+    {
+        var refusing = new FakeModSource("refusing");
+        var working = new FakeModSource("working");
+        var refusal = new LibraryItemInDisabledGroupException("BepInExPack", "Off");
+        refusing.Outcome = _ => throw refusal;
+        refusing.Updates.Add(new FakeModUpdate(1, Source: "refusing"));
+        working.Updates.Add(new FakeModUpdate(1, Source: "working"));
+        var harness = await CreateHarness(refusing, working);
+
+        harness.Vm.UpdateAllCommand.Execute(R3.Unit.Default);
+
+        await Eventually(() =>
+        {
+            harness.Errors.Received(1).Report(refusal, Language.Library_Update_Activity);
+            working.Requests.Should().ContainSingle();
+        });
+    }
+
+    [Fact]
+    public async Task WhenASourceCannotSayWhetherItWillReplace_TheRefusalIsShownAndNothingIsApplied()
+    {
+        var source = new FakeModSource("a");
+        var harness = await CreateHarness(source);
+        var refusal = new LibraryItemInDisabledGroupException("BepInExPack", "Off");
+        source.WillReplaceError = refusal;
+
+        Send(harness, new FakeModUpdate(1, Source: "a"), replace: true);
+
+        await Eventually(() => harness.Errors.Received(1).Report(refusal, Language.Library_Update_Activity));
+        source.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ARefusalNextToADownloadFailure_StillOffersTheRetryForTheDownload()
     {
         var a = new FakeModSource("a");

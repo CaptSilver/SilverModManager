@@ -36,9 +36,9 @@ public interface ILoginManager
     IObservable<bool> IsLoggedInObservable => UserInfoObservable.Select(static x => x is not null).DistinctUntilChanged().AsSystemObservable();
 
     /// <summary>
-    /// True if the user is logged in and is a premium member
+    /// True if the user is logged in and is a premium member. Falls back to false on sign-out.
     /// </summary>
-    IObservable<bool> IsPremiumObservable => UserInfoObservable.WhereNotNull().Select(static x => x.UserRole == UserRole.Premium).DistinctUntilChanged().AsSystemObservable();
+    IObservable<bool> IsPremiumObservable => UserInfoObservable.Select(static x => x?.UserRole == UserRole.Premium).DistinctUntilChanged().AsSystemObservable();
     
     /// <summary>
     /// The user's role

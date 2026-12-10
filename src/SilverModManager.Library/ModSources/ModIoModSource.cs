@@ -93,7 +93,7 @@ internal sealed class ModIoModSource(
         => mods.Changed.StartWith(Unit.Default).Select(_ => AllUpdates(game).Count > 0).DistinctUntilChanged();
 
     // Both a replace and a keep-old download; only a replace changes what a loadout links.
-    public bool WillReplace(ModUpdateRequest request) => request.Replace;
+    public ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken) => ValueTask.FromResult(request.Replace);
 
     public async ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken)
     {

@@ -83,7 +83,12 @@ public class NexusModDownloaderDestinationTests(IServiceProvider provider) : AUi
             StatusCode = HttpStatusCode.OK,
         });
         var login = Substitute.For<ILoginManager>();
-        login.IsPremium.Returns(true);
+        // The cached user is empty, as right after startup; only the awaited lookup knows the account is premium.
+        login.UserInfo.Returns((UserInfo?)null);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<UserInfo?>(new UserInfo
+        {
+            UserId = UserId.From(1), Name = "silver", UserRole = UserRole.Premium, AvatarUrl = null,
+        }));
         var client = new HttpClient(new FixedBodyHandler([1, 2, 3, .. BitConverter.GetBytes(number)]));
         var factory = Substitute.For<IHttpClientFactory>();
         factory.CreateClient(Arg.Any<string>()).Returns(client);

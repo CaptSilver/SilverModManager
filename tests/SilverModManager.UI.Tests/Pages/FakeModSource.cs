@@ -39,7 +39,11 @@ internal class FakeModSource(string name = "fake") : IModSource
     /// <summary>False makes the source behave like a free Nexus account: it applies nothing into loadouts.</summary>
     public bool Replaces { get; set; } = true;
 
-    public bool WillReplace(ModUpdateRequest request) => request.Replace && Replaces;
+    /// <summary>Thrown by <see cref="WillReplace"/> when set, as a source does when the service it asks does not answer.</summary>
+    public Exception? WillReplaceError { get; set; }
+
+    public ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken)
+        => WillReplaceError is { } error ? ValueTask.FromException<bool>(error) : ValueTask.FromResult(request.Replace && Replaces);
 
     /// <summary>What the hide action shows for a row of this source; changes land in <see cref="HideRequests"/>.</summary>
     public BehaviorSubject<HideUpdatesState> HideState { get; } = new(new HideUpdatesState(false, 0, false, false));

@@ -8,32 +8,46 @@ namespace SilverModManager.Networking.NexusWebApi.Auth;
 /// The Nexus Mods login as an account row. The login manager already works out which credential to use (OAuth or a
 /// personal API key), so the row only reports whether a user is signed in and forwards the two buttons.
 /// </summary>
-public sealed class NexusModsAccount(ILoginManager login) : IModSourceAccount
+/// <remarks>
+/// Signed in means a credential is held, which the credential cache knows as soon as it has loaded. The user info
+/// cache stays empty until the first check of that credential finishes, and after a failed check, so reading only it
+/// would offer "Sign in" to someone who is signed in.
+/// </remarks>
+public sealed class NexusModsAccount(ILoginManager login, NexusCredentialCache credentials) : IModSourceAccount
 {
     public string DisplayName => "Nexus Mods";
 
-    // Where the credential is kept is not said here: `nexus-whoami` reports the origin of the key.
-    public AccountStatus Status => new(login.UserInfo is null ? AccountState.SignedOut : AccountState.SignedIn, "");
+    private bool SignedIn => credentials.HasCredential.CurrentValue || login.UserInfo is not null;
 
-    // The user info stream may replay its current value and fires again when only the name or role changed. The row
-    // reads only signed in or out, so only a flip of that is announced.
+    // Where the credential is kept is not said here: `nexus-whoami` reports the origin of the key.
+    public AccountStatus Status => new(SignedIn ? AccountState.SignedIn : AccountState.SignedOut, "");
+
+    // Both streams may replay their current value and fire again when nothing the row shows changed. The row reads only
+    // signed in or out, so only a flip of that is announced.
     public Observable<Unit> Changed => Observable.Defer(() =>
     {
-        var signedOut = login.UserInfo is null;
-        return login.UserInfoObservable
-            .Select(info => info is null)
+        var signedIn = SignedIn;
+        // The credential cache emits on the thread pool and the user info stream on another thread, and both
+        // read and write the last announced state.
+        var gate = new object();
+        return Observable.Merge(
+                login.UserInfoObservable.Select(info => info is not null || credentials.HasCredential.CurrentValue),
+                credentials.HasCredential.Select(held => held || login.UserInfo is not null))
             .Where(now =>
             {
-                var flipped = now != signedOut;
-                signedOut = now;
-                return flipped;
+                lock (gate)
+                {
+                    var flipped = now != signedIn;
+                    signedIn = now;
+                    return flipped;
+                }
             })
             .Select(_ => Unit.Default);
     });
 
     public string? WhyNotAvailable => null;
 
-    public AccountAction? Action => login.UserInfo is null
-        ? new AccountAction("Sign in", ct => login.LoginAsync(ct))
-        : new AccountAction("Sign out", _ => login.Logout());
+    public AccountAction? Action => SignedIn
+        ? new AccountAction("Sign out", _ => login.Logout())
+        : new AccountAction("Sign in", ct => login.LoginAsync(ct));
 }

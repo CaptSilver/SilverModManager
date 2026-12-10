@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
@@ -65,9 +66,46 @@ public class NexusModSourceApplyTests(IConnection connection)
 
     private static ILoginManager Login(bool premium)
     {
+        // The cached user stays empty, as it does after startup or a failed check: only the awaited lookup knows the role.
         var login = Substitute.For<ILoginManager>();
-        login.IsPremium.Returns(premium);
+        login.UserInfo.Returns((UserInfo?)null);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<UserInfo?>(new UserInfo
+        {
+            UserId = UserId.From(1), Name = "silver", UserRole = premium ? UserRole.Premium : UserRole.Free, AvatarUrl = null,
+        }));
         return login;
+    }
+
+    [Fact]
+    public async Task WhenNexusDoesNotAnswer_TheUpdateIsRefusedReadablyAndNothingIsOpenedOrDownloaded()
+    {
+        var installed = await AddInstalled("Outage");
+        var update = UpdateOf((installed.Current, await AddNewer(installed.Current, "outage.zip")));
+        var login = Substitute.For<ILoginManager>();
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns<ValueTask<UserInfo?>>(_ => throw new HttpRequestException("Connection refused"));
+        var os = Substitute.For<IOSInterop>();
+        var downloader = Substitute.For<INexusUpdateDownloader>();
+        var source = NexusModSources.Create(connection, login: login, downloader: downloader, os: os);
+
+        var act = async () => await source.ApplyUpdates(new ModUpdateRequest([update], Replace: true, MayOpenBrowser: true), CancellationToken.None);
+
+        await act.Should().ThrowAsync<LoadoutVerbRefusedException>();
+        os.DidNotReceiveWithAnyArgs().OpenUri(default!);
+        await downloader.DidNotReceiveWithAnyArgs().Download(default, default!, default);
+    }
+
+    [Fact]
+    public async Task WhenNexusDoesNotAnswer_WillReplaceRefusesWithATitleThatFitsADialog()
+    {
+        var installed = await AddInstalled("Outage question");
+        var update = UpdateOf((installed.Current, await AddNewer(installed.Current, "outage-question.zip")));
+        var login = Substitute.For<ILoginManager>();
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns<ValueTask<UserInfo?>>(_ => throw new HttpRequestException("Connection refused"));
+        var source = NexusModSources.Create(connection, login: login);
+
+        var act = async () => await source.WillReplace(new ModUpdateRequest([update], Replace: true, MayOpenBrowser: true), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<LoadoutVerbRefusedException>()).Which.Title.Should().Be("Nexus Mods did not answer");
     }
 
     // Maps each newest file to the library file the downloader pretends to have fetched.
@@ -141,7 +179,7 @@ public class NexusModSourceApplyTests(IConnection connection)
         var update = UpdateOf((installed.Current, await AddNewer(installed.Current, "planned-newer.zip")));
         var source = NexusModSources.Create(connection, login: Login(premium));
 
-        source.WillReplace(new ModUpdateRequest([update], replace, MayOpenBrowser: true)).Should().Be(expected);
+        (await source.WillReplace(new ModUpdateRequest([update], replace, MayOpenBrowser: true), CancellationToken.None)).Should().Be(expected);
     }
 
     [Fact]

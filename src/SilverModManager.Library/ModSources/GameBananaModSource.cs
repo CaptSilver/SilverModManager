@@ -83,7 +83,7 @@ internal sealed class GameBananaModSource(
         => profiles.Changed.StartWith(Unit.Default).Select(_ => AllUpdates(game).Count > 0).DistinctUntilChanged();
 
     // Both a replace and a keep-old download; only a replace changes what a loadout links.
-    public bool WillReplace(ModUpdateRequest request) => request.Replace;
+    public ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken) => ValueTask.FromResult(request.Replace);
 
     // The files are fetched by id from the site's own download address: nothing here opens a browser.
     public async ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken)

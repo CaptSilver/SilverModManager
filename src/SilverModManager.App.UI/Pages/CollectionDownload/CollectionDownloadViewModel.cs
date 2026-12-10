@@ -107,9 +107,33 @@ public sealed partial class CollectionDownloadViewModel : APageViewModel<ICollec
         RequiredDownloadsCount = CollectionDownloader.CountItems(_revision, CollectionDownloader.ItemType.Required);
         OptionalDownloadsCount = CollectionDownloader.CountItems(_revision, CollectionDownloader.ItemType.Optional);
 
+        // A refusal (Nexus Mods did not answer) becomes a toast here; the update flow reports it through its own dialog.
+        async Task<bool> EnsureCanDownloadCollections(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await CollectionDownloadGate.EnsureCanDownloadCollections(loginManager, windowManager, osInterop, cancellationToken);
+            }
+            catch (UserFacingException e)
+            {
+                _notificationService.ShowToast(MarkdownText.Message(e), ToastNotificationVariant.Failure);
+                return false;
+            }
+        }
 
-        Task<bool> EnsureCanDownloadCollections(CancellationToken cancellationToken) =>
-            CollectionDownloadGate.EnsureCanDownloadCollections(loginManager, windowManager, osInterop, cancellationToken);
+        // A row's download is not behind the premium gate, so a signed-out click or an unanswered request has to say so here;
+        // an exception out of this handler only reaches the log, and the click would look like it did nothing.
+        async ValueTask DownloadNexusModsRow(CollectionDownloadNexusMods.ReadOnly download, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await collectionDownloader.Download(download, _targetLoadout, cancellationToken);
+            }
+            catch (UserFacingException e)
+            {
+                _notificationService.ShowToast(MarkdownText.Message(e), ToastNotificationVariant.Failure);
+            }
+        }
 
         Task UpdateInstalled(NexusCollectionLoadoutGroup.ReadOnly installed, CollectionRevisionMetadata.ReadOnly revision, CancellationToken cancellationToken) =>
             CollectionUpdateFlow.Run(serviceProvider, windowManager, _notificationService, new NexusCollectionUpdate(serviceProvider, installed, revision.RevisionNumber), cancellationToken);
@@ -139,15 +163,7 @@ public sealed partial class CollectionDownloadViewModel : APageViewModel<ICollec
             .ToReactiveCommand<Unit>(
                 executeAsync: async (_, cancellationToken) =>
                 {
-                    if (!loginManager.IsPremium)
-                    {
-                        var premiumCollectionDownloadsDialog = CollectionDialogs.PremiumCollectionDialog();
-
-                        var dialogResult = await windowManager.ShowDialog(premiumCollectionDownloadsDialog, DialogWindowType.Modal);
-
-                        if (dialogResult.ButtonId == ButtonDefinitionId.From("go-premium")) osInterop.OpenUri(NexusModsUrlBuilder.UpgradeToPremiumUri);
-                        return;
-                    }
+                    if (!await EnsureCanDownloadCollections(cancellationToken)) return;
 
                     await collectionDownloader.DownloadItems(_revision, itemType: CollectionDownloader.ItemType.Optional, db: connection.Db, target: targetLoadout,
                         cancellationToken: cancellationToken
@@ -250,7 +266,7 @@ public sealed partial class CollectionDownloadViewModel : APageViewModel<ICollec
                 }
                 catch (UserFacingException e)
                 {
-                    _notificationService.ShowToast(e.Message, ToastNotificationVariant.Failure);
+                    _notificationService.ShowToast(MarkdownText.Message(e), ToastNotificationVariant.Failure);
                 }
             },
             awaitOperation: AwaitOperation.Drop,
@@ -282,7 +298,7 @@ public sealed partial class CollectionDownloadViewModel : APageViewModel<ICollec
                 }
                 catch (UserFacingException e)
                 {
-                    _notificationService.ShowToast(e.Message, ToastNotificationVariant.Failure);
+                    _notificationService.ShowToast(MarkdownText.Message(e), ToastNotificationVariant.Failure);
                 }
             },
             awaitOperation: AwaitOperation.Drop,
@@ -654,7 +670,7 @@ public sealed partial class CollectionDownloadViewModel : APageViewModel<ICollec
                     {
                         return message.Match(
                             f0: installMessage => InstallItem(installMessage.DownloadEntity, cancellationToken),
-                            f1: downloadNexusMods => collectionDownloader.Download(downloadNexusMods.DownloadEntity, _targetLoadout, cancellationToken),
+                            f1: downloadNexusMods => DownloadNexusModsRow(downloadNexusMods.DownloadEntity, cancellationToken),
                             f2: downloadExternal => collectionDownloader.Download(downloadExternal.DownloadEntity, _targetLoadout, cancellationToken),
                             f3: manualDownloadOpenModal => OpenManualDownloadModal(manualDownloadOpenModal.DownloadEntity)
                         );

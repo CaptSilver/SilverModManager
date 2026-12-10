@@ -401,12 +401,36 @@ public partial class LibraryViewModel : APageViewModel<ILibraryViewModel>, ILibr
             .ToArray();
 
         // Only the updates a source will really swap in can change a collection, so only those are worth a question.
-        var replaced = batches.Where(batch => batch.Source.WillReplace(batch.Request)).SelectMany(batch => batch.Request.Updates).ToArray();
-        if (replaced.Length > 0 && confirmed is false && await ConfirmReplacingInSeveralCollections(replaced) is false) return;
+        // A source that has to ask a service for that may refuse, and then nothing has been applied yet.
+        var replaced = new List<ModUpdate>();
+        try
+        {
+            foreach (var (source, request) in batches)
+            {
+                if (await source.WillReplace(request, cancellationToken)) replaced.AddRange(request.Updates);
+            }
+        }
+        catch (UserFacingException refusal)
+        {
+            await _serviceProvider.GetRequiredService<IErrorPresenter>().Report(refusal, Language.Library_Update_Activity);
+            return;
+        }
+        if (replaced.Count > 0 && confirmed is false && await ConfirmReplacingInSeveralCollections(replaced) is false) return;
 
         var outcomes = new List<ModUpdateOutcome>();
         foreach (var (source, request) in batches)
-            outcomes.Add(await source.ApplyUpdates(request, cancellationToken));
+        {
+            // A source's refusal of its whole batch (the account lookup got no answer) is not in an outcome, and thrown
+            // out of here it would only reach the log, so the user would click Update and see nothing.
+            try
+            {
+                outcomes.Add(await source.ApplyUpdates(request, cancellationToken));
+            }
+            catch (UserFacingException refusal)
+            {
+                await _serviceProvider.GetRequiredService<IErrorPresenter>().Report(refusal, Language.Library_Update_Activity);
+            }
+        }
 
         var replacements = outcomes.SelectMany(outcome => outcome.Replacements).ToArray();
         foreach (var replacement in replacements.Where(replacement => replacement.Result == LibraryItemReplacementResult.Success))

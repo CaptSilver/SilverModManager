@@ -71,15 +71,19 @@ public interface IModSource
     /// <summary>
     /// Whether <see cref="ApplyUpdates"/> would swap the new files in for the current ones in loadouts for this
     /// request. A source that can only hand the user a download link (a free Nexus Mods account) swaps nothing, so
-    /// the caller has no reason to warn about the collections the swap would change.
+    /// the caller has no reason to warn about the collections the swap would change. A source that has to ask a
+    /// service which kind of account it is answers from the same place <see cref="ApplyUpdates"/> does, so the
+    /// warning is never skipped for a swap that then happens.
     /// </summary>
-    bool WillReplace(ModUpdateRequest request);
+    ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Downloads the newest files of a batch of this source's updates and, when
     /// <see cref="ModUpdateRequest.Replace"/> is set, swaps them in for the current files in every loadout. One
     /// batch per source so a source can share work across updates. Shows no dialogs and removes no old library
-    /// items; both belong to the caller. A failed download comes back in the outcome rather than thrown.
+    /// items; both belong to the caller. A failed download comes back in the outcome rather than thrown; only a
+    /// <see cref="SilverModManager.Sdk.Errors.UserFacingException"/> that stops the whole batch before any download
+    /// (an account check that got no answer) is thrown, and the caller shows it.
     /// </summary>
     ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken);
 

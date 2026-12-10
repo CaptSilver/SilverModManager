@@ -1,4 +1,5 @@
 using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Abstractions.NexusWebApi.Types;
 
 namespace SilverModManager.Abstractions.Loadouts.Verbs;
 
@@ -14,15 +15,26 @@ public static class NexusAccountLookup
     /// </summary>
     /// <exception cref="LoadoutVerbRefusedException">Nexus Mods did not answer. An outage is not read as a free account,
     /// which would hand a premium user a list of browser links.</exception>
-    public static async Task<NexusAccountKind> Current(ILoginManager loginManager, CancellationToken cancellationToken)
+    public static Task<NexusAccountKind> Current(ILoginManager loginManager, CancellationToken cancellationToken) =>
+        Answered(async () => await NexusAccount.Current(loginManager, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// The signed-in user, asked of Nexus Mods rather than read from the login manager's cache, or null when nobody is
+    /// signed in.
+    /// </summary>
+    /// <exception cref="LoadoutVerbRefusedException">Nexus Mods did not answer.</exception>
+    public static Task<UserInfo?> User(ILoginManager loginManager, CancellationToken cancellationToken) =>
+        Answered(async () => await loginManager.GetUserInfoAsync(cancellationToken), cancellationToken);
+
+    private static async Task<T> Answered<T>(Func<Task<T>> ask, CancellationToken cancellationToken)
     {
         try
         {
-            return await NexusAccount.Current(loginManager, cancellationToken);
+            return await ask();
         }
         catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            throw new LoadoutVerbRefusedException($"Nexus Mods did not answer: {e.Message}");
+            throw new LoadoutVerbRefusedException($"Nexus Mods did not answer: {e.Message}", "Nexus Mods did not answer");
         }
     }
 }

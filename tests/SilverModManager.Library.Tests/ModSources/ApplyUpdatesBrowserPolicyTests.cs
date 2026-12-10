@@ -5,6 +5,7 @@ using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Abstractions.NexusWebApi.Types;
 using SilverModManager.Backend;
 using SilverModManager.Library.Tests.DownloadsService;
 using SilverModManager.Library.Tests.Lock;
@@ -69,7 +70,11 @@ public class NexusUpdateAllBrowserPolicyTests(IConnection connection) : ModSourc
 
         // A free account is the case a browser would open for.
         var login = Substitute.For<ILoginManager>();
-        login.IsPremium.Returns(false);
+        login.UserInfo.Returns((UserInfo?)null);
+        login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<UserInfo?>(new UserInfo
+        {
+            UserId = UserId.From(1), Name = "silver", UserRole = UserRole.Free, AvatarUrl = null,
+        }));
         var os = Substitute.For<IOSInterop>();
         var opened = new List<Uri>();
         os.When(x => x.OpenUri(Arg.Any<Uri>())).Do(call => opened.Add(call.Arg<Uri>()));

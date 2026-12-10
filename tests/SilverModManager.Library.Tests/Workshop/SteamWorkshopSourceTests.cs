@@ -96,6 +96,6 @@ public class SteamWorkshopSourceTests
         var outcome = await source.ApplyUpdates(new ModUpdateRequest([], Replace: true, MayOpenBrowser: true), CancellationToken.None);
 
         outcome.Should().Be(ModUpdateOutcome.Nothing);
-        source.WillReplace(new ModUpdateRequest([], true, true)).Should().BeFalse();
+        (await source.WillReplace(new ModUpdateRequest([], true, true), CancellationToken.None)).Should().BeFalse();
     }
 }

@@ -57,7 +57,7 @@ internal sealed class SteamWorkshopSource(IGameRegistry registry, WorkshopItemsV
 
     public IObservable<bool> ObserveHasAnyUpdates(IGameData game) => Observable.Return(false);
 
-    public bool WillReplace(ModUpdateRequest request) => false;
+    public ValueTask<bool> WillReplace(ModUpdateRequest request, CancellationToken cancellationToken) => ValueTask.FromResult(false);
 
     // Steam already applied it, or applies it next time it runs.
     public ValueTask<ModUpdateOutcome> ApplyUpdates(ModUpdateRequest request, CancellationToken cancellationToken) => ValueTask.FromResult(ModUpdateOutcome.Nothing);

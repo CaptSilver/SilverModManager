@@ -458,8 +458,8 @@ public class ThunderstoreUpdateTests(IConnection connection)
     {
         var (arranged, update, _) = await ArrangeUpdate();
 
-        arranged.Source.WillReplace(new ModUpdateRequest([update], Replace: true, MayOpenBrowser: false)).Should().BeTrue();
-        arranged.Source.WillReplace(new ModUpdateRequest([update], Replace: false, MayOpenBrowser: false)).Should().BeFalse();
+        (await arranged.Source.WillReplace(new ModUpdateRequest([update], Replace: true, MayOpenBrowser: false), CancellationToken.None)).Should().BeTrue();
+        (await arranged.Source.WillReplace(new ModUpdateRequest([update], Replace: false, MayOpenBrowser: false), CancellationToken.None)).Should().BeFalse();
     }
 
     private static HideUpdatesState LatestHide(IObservable<HideUpdatesState> observable)

@@ -13,6 +13,7 @@ using SilverModManager.Abstractions.Games.LoadOrder;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusModsLibrary.Models;
 using SilverModManager.Abstractions.NexusWebApi;
@@ -215,6 +216,15 @@ public static class CollectionCreator
         return result.Remap(group);
     }
 
+    /// <summary>
+    /// The signed-in account, asked of Nexus Mods: the login manager's cached user is empty until its first check is in
+    /// and after a failed one, which would refuse an upload from someone who is signed in.
+    /// </summary>
+    /// <exception cref="LoadoutVerbRefusedException">Nobody is signed in, or Nexus Mods did not answer.</exception>
+    internal static async ValueTask<UserInfo> RequireSignedIn(ILoginManager loginManager, CancellationToken cancellationToken) =>
+        await NexusAccountLookup.User(loginManager, cancellationToken)
+        ?? throw new LoadoutVerbRefusedException("Sign in to Nexus Mods to upload a collection.", "Sign in to Nexus Mods");
+
     private static async ValueTask<(IStreamFactory, TemporaryPath, CollectionRoot)> PrepareForUpload(
         IServiceProvider serviceProvider,
         CollectionGroupId groupId,
@@ -228,8 +238,7 @@ public static class CollectionCreator
         var mappingCache = serviceProvider.GetRequiredService<IGameDomainToGameIdMappingCache>();
         var fileHashesService = serviceProvider.GetRequiredService<IFileHashesService>();
 
-        var userInfo = loginManager.UserInfo;
-        if (userInfo is null) throw new NotSupportedException("User has to be logged in!");
+        var userInfo = await RequireSignedIn(loginManager, cancellationToken);
 
         var users = User.FindByNexusId(connection.Db, userInfo.UserId.Value);
         if (!users.TryGetFirst(out var user)) throw new NotSupportedException("User has to be logged in!");

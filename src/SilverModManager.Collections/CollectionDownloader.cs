@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Collections;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusModsLibrary.Models;
 using SilverModManager.Abstractions.NexusWebApi;
@@ -183,12 +184,17 @@ public class CollectionDownloader
     /// Downloads a file from nexus mods for premium users or opens the download page in the browser. A download is for
     /// the game of <paramref name="target"/>.
     /// </summary>
+    /// <exception cref="LoadoutVerbRefusedException">Nobody is signed in, or Nexus Mods did not answer.</exception>
     public async ValueTask Download(CollectionDownloadNexusMods.ReadOnly download, LoadoutId target, CancellationToken cancellationToken)
     {
-        var userInfo = await _loginManager.GetUserInfoAsync(cancellationToken);
-        if (userInfo is null) return;
+        var account = await NexusAccountLookup.Current(_loginManager, cancellationToken);
+        if (account is NexusAccountKind.SignedOut)
+        {
+            _logger.LogWarning("Not downloading a Nexus Mods file: not signed in");
+            throw new LoadoutVerbRefusedException("Sign in to Nexus Mods to download this file.", "Sign in to Nexus Mods");
+        }
 
-        if (userInfo.UserRole is UserRole.Premium)
+        if (account is NexusAccountKind.Premium)
         {
             await using var tempPath = _temporaryFileManager.CreateFile();
             var job = await _nexusModsLibrary.CreateDownloadJob(tempPath, download.FileMetadata, cancellationToken: cancellationToken);

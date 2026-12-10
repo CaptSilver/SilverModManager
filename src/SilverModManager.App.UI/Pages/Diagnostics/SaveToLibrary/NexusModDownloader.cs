@@ -2,6 +2,7 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using NexusMods.Paths;
 using SilverModManager.Abstractions.Library;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
 using SilverModManager.Games.FromSoft.Cleanup.SaveToLibrary;
@@ -26,7 +27,7 @@ public sealed class NexusModDownloader(IServiceProvider provider) : IModDownload
         var modId = ModId.From(mod.ModId);
         var fileId = FileId.From(mod.FileId);
 
-        if (!provider.GetRequiredService<ILoginManager>().IsPremium)
+        if (await NexusAccountLookup.Current(provider.GetRequiredService<ILoginManager>(), cancellationToken) != NexusAccountKind.Premium)
         {
             var domain = provider.GetRequiredService<IGameDomainToGameIdMappingCache>().GetDomain(game);
             provider.GetRequiredService<IOSInterop>().OpenUri(NexusModsUrlBuilder.GetFileDownloadUri(domain, modId, fileId, useNxmLink: true));
