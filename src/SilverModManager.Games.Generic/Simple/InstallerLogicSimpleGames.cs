@@ -124,6 +124,68 @@ public static class InstallerLogicSimpleGames
         },
     };
 
+    private const string DazipRefusal = ".dazip installs are not supported yet. This app copies loose files into the override folder, but a .dazip has to be registered with the game's add-in list.";
+
+    /// <remarks>
+    /// From Vortex's game-dragonage (https://github.com/Nexus-Mods/vortex-games/blob/master/game-dragonage/index.js): id "dragonage", Steam
+    /// apps 17450 and 47810 (Ultimate Edition), executable bin_ship/daorigins.exe, mods in Documents/BioWare/Dragon Age/packages/core/override.
+    /// The GOG product is the Ultimate Edition at https://www.gogdb.org/product/1949616134. Vortex installs a .dazip by adding it to
+    /// Settings/AddIns.xml, which this row does not write, so a .dazip is refused instead of copied in as a file the game ignores.
+    /// </remarks>
+    public static readonly SimpleGameDefinition DragonAgeOrigins = new()
+    {
+        GameId = GameId.From("Simple.DragonAgeOrigins"),
+        DisplayName = "Dragon Age: Origins",
+        NexusModsGameId = NexusModsGameId.From(140),
+        Stores = new StoreIdentifiers(GameId.From("Simple.DragonAgeOrigins")) { SteamAppIds = [17450, 47810], GOGProductIds = [1949616134] },
+        Executable = "bin_ship/daorigins.exe",
+        ModRoot = new ModLocation(ModLocationRoot.Documents, "BioWare/Dragon Age/packages/core/override"),
+        LocationNames = Named(ModLocationRoot.Documents, "Dragon Age override folder"),
+        LocationSentenceNames = Named(ModLocationRoot.Documents, "the override folder of Dragon Age in Documents"),
+        Install = new SimpleInstallRules
+        {
+            InstallAsIs = true,
+            Refusals =
+            [
+                new SimpleRefusalRule
+                {
+                    FileExtension = ".dazip",
+                    Reason = DazipRefusal,
+                },
+                // The library unpacks a .dazip downloaded on its own (it is a zip), so only its Manifest.xml marks it; Vortex's own .dazip test keys on that name.
+                new SimpleRefusalRule
+                {
+                    FileName = "manifest.xml",
+                    Reason = DazipRefusal,
+                },
+            ],
+        },
+    };
+
+    /// <remarks>
+    /// From Vortex's game-neverwinter-nights2 (https://github.com/Nexus-Mods/vortex-games/blob/master/game-neverwinter-nights2/index.js): id
+    /// "neverwinter2", executable nwn2.exe, mods in Documents/Neverwinter Nights 2, a .mod in its modules folder and the rest of a mod's
+    /// files in override. The GOG product is the Complete Edition at https://www.gogdb.org/product/1207659162. No Steam id is listed: the one
+    /// seen for the original (2760) comes from a search result only. Nexus id 181 has its own domain, unlike the first game's "neverwinter".
+    /// </remarks>
+    public static readonly SimpleGameDefinition NeverwinterNights2 = new()
+    {
+        GameId = GameId.From("Simple.NeverwinterNights2"),
+        DisplayName = "Neverwinter Nights 2",
+        NexusModsGameId = NexusModsGameId.From(181),
+        Stores = new StoreIdentifiers(GameId.From("Simple.NeverwinterNights2")) { GOGProductIds = [1207659162] },
+        Executable = "nwn2.exe",
+        ModRoot = new ModLocation(ModLocationRoot.Documents, "Neverwinter Nights 2"),
+        LocationNames = Named(ModLocationRoot.Documents, "Neverwinter Nights 2 folder"),
+        LocationSentenceNames = Named(ModLocationRoot.Documents, "the Neverwinter Nights 2 folder in Documents"),
+        Install = FolderNamed(["modules", "override"]) with
+        {
+            ExtensionRoutes = [Flat("modules", ".mod")],
+            InstallAsIs = true,
+            InstallAsIsDestination = "override",
+        },
+    };
+
     /// <remarks>
     /// From Mod Organizer 2's thesims4 plugin (executable, Steam id, Mods folder, the depth limits) and Vortex's game-sims4
     /// (the Tray file kinds). The folder is the English one; Vortex also knows the German, Spanish, French and Dutch names.
@@ -145,5 +207,5 @@ public static class InstallerLogicSimpleGames
     private static IReadOnlyDictionary<string, string> Named(ModLocationRoot root, string name) =>
         ImmutableDictionary.CreateRange([KeyValuePair.Create(SimpleLocations.For(root).ToString(), name)]);
 
-    public static readonly IReadOnlyList<SimpleGameDefinition> All = [KnightsOfTheOldRepublic, NeverwinterNightsEnhancedEdition, TheSims4];
+    public static readonly IReadOnlyList<SimpleGameDefinition> All = [KnightsOfTheOldRepublic, NeverwinterNightsEnhancedEdition, TheSims4, DragonAgeOrigins, NeverwinterNights2];
 }

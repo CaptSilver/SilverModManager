@@ -52,12 +52,15 @@ public sealed record SimpleInstallRules
 }
 
 /// <summary>
-/// An archive holding a file named <see cref="FileName"/> or a folder named <see cref="FolderName"/>, at any depth and in
-/// any case, is refused with <see cref="Reason"/>, which is shown to the player as it is.
+/// An archive holding a file named <see cref="FileName"/>, a file with the extension <see cref="FileExtension"/> or a
+/// folder named <see cref="FolderName"/>, at any depth and in any case, is refused with <see cref="Reason"/>, which is shown to the player as it is.
 /// </summary>
 public sealed record SimpleRefusalRule
 {
     public string? FileName { get; init; }
+
+    /// <summary>With its dot (<c>.dazip</c>). For packages that only a program the app does not run can unpack.</summary>
+    public string? FileExtension { get; init; }
 
     public string? FolderName { get; init; }
 

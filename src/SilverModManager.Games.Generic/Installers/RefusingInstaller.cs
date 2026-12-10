@@ -42,6 +42,9 @@ public sealed class RefusingInstaller(IServiceProvider serviceProvider, IReadOnl
         if (rule.FileName is { } file && path.FileName.ToString().Equals(file, StringComparison.OrdinalIgnoreCase))
             return true;
 
+        if (rule.FileExtension is { } extension && path.FileName.ToString().EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            return true;
+
         return rule.FolderName is { } folder
             && path.Parts.SkipLast(1).Any(part => part.ToString().Equals(folder, StringComparison.OrdinalIgnoreCase));
     }

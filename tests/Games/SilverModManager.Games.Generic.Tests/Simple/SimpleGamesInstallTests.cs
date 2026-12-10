@@ -107,6 +107,14 @@ public class SimpleGamesInstallTests(ITestOutputHelper outputHelper)
             ["{Simple.Documents}/hak/a.hak", "{Simple.Documents}/override/c.2da", "{Simple.Documents}/portraits/d.tga", "{Simple.Documents}/tlk/b.tlk"]),
         ("Simple.NeverwinterNightsEnhancedEdition", ["x.mod", "readme.txt", "scripts/s.nss"], ["{Simple.Documents}/modules/x.mod"]),
         ("Simple.NeverwinterNightsEnhancedEdition", ["Pack/cut.bik", "Pack/loop.WAV"], ["{Simple.Documents}/ambient/loop.WAV", "{Simple.Documents}/movies/cut.bik"]),
+        // Dragon Age's mod root is its override folder, so loose files go straight in.
+        ("Simple.DragonAgeOrigins", ["a.erf", "b.2da"], ["{Simple.Documents}/a.erf", "{Simple.Documents}/b.2da"]),
+        ("Simple.DragonAgeOrigins", ["Mod/a.erf"], ["{Simple.Documents}/Mod/a.erf"]),
+        // Neverwinter Nights 2: a .mod belongs in modules and a layout with the game's folders goes in as it is; anything
+        // else loose lands in override.
+        ("Simple.NeverwinterNights2", ["Wrap/x.mod"], ["{Simple.Documents}/modules/x.mod"]),
+        ("Simple.NeverwinterNights2", ["Mod/override/a.2da", "Mod/modules/m.mod"], ["{Simple.Documents}/modules/m.mod", "{Simple.Documents}/override/a.2da"]),
+        ("Simple.NeverwinterNights2", ["a.2da", "b.tga"], ["{Simple.Documents}/override/a.2da", "{Simple.Documents}/override/b.tga"]),
         // Packages keep up to five folders and scripts one; deeper folders lose the outer ones. Tray files go to Tray, flat.
         ("Simple.TheSims4", ["a.package"], ["{Simple.Documents}/Mods/a.package"]),
         ("Simple.TheSims4", ["Mod/a.package", "Mod/b.ts4script", "readme.txt"], ["{Simple.Documents}/Mods/Mod/a.package", "{Simple.Documents}/Mods/Mod/b.ts4script"]),
@@ -129,6 +137,11 @@ public class SimpleGamesInstallTests(ITestOutputHelper outputHelper)
         ("Simple.KnightsOfTheOldRepublic", ["tslpatchdata/changes.ini", "TSLPatcher.exe"], "Run the mod's own installer"),
         ("Simple.KnightsOfTheOldRepublic", ["Mod/tslpatchdata/changes.ini", "Mod/Override/a.tga"], "Run the mod's own installer"),
         ("Simple.KnightsOfTheOldRepublic", ["Tools/tslpatcher.exe"], "TSLPatcher itself"),
+        // A .dazip carries an AddIns manifest the app does not write, so it is turned away rather than copied as a loose file.
+        ("Simple.DragonAgeOrigins", ["Mod.dazip"], ".dazip installs are not supported yet"),
+        ("Simple.DragonAgeOrigins", ["Wrap/Mod.DAZIP", "readme.txt"], ".dazip installs are not supported yet"),
+        // A .dazip downloaded straight from Nexus is a zip and is unpacked on the way in, leaving its Manifest.xml and no .dazip file.
+        ("Simple.DragonAgeOrigins", ["Manifest.xml", "Contents/addins/Mod/core/override/a.erf"], ".dazip installs are not supported yet"),
     ];
 
     /// <summary>Layouts the games with a published layout cannot use.</summary>

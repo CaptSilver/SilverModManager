@@ -20,6 +20,8 @@ public class InstallerLogicGamesNexusIdTests(IServiceProvider provider)
     [InlineData("Simple.KnightsOfTheOldRepublic", 234u)]
     [InlineData("Simple.NeverwinterNightsEnhancedEdition", 180u)]
     [InlineData("Simple.TheSims4", 641u)]
+    [InlineData("Simple.DragonAgeOrigins", 140u)]
+    [InlineData("Simple.NeverwinterNights2", 181u)]
     public void NxmRoutingPicksEachGameByItsOwnNexusId(string gameId, uint nexusId)
     {
         NexusModsGameScope.ResolveNxmGame(Registered, NexusModsGameId.From(nexusId), _ => true, NullLogger.Instance)
