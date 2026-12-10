@@ -121,9 +121,11 @@ public sealed class ModlistDownloads(
         try
         {
             Task run;
+            int toFetch;
             try
             {
                 var plan = (await planner.BuildPlan(id, null, null, cancellationToken)).Plan;
+                toFetch = PlanCounts.Of(plan).Automatic;
                 run = acquirer.Run(plan, null, cancellationToken);
             }
             finally
@@ -132,6 +134,9 @@ public sealed class ModlistDownloads(
             }
 
             await run;
+            // Observe words the end of a started run; the resume keeps its own failure branches (and the flag they clear), so it logs here.
+            if (toFetch == 0) logger.LogInformation("The resumed download of '{List}' ended; nothing was downloaded because no archive was left to fetch automatically", modlist.Name);
+            else logger.LogInformation("The resumed download of '{List}' ended after setting out to fetch {Count} archives", modlist.Name, toFetch);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

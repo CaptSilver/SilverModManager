@@ -73,7 +73,7 @@ public sealed class WabbajackArchiveRow(ArchivePlanRow plan) : ReactiveObject
     /// <summary>Browser, SignIn and Manual rows (and an unsupported one that names a page) can send the user to where the file is.</summary>
     public bool CanOpenPage => CanOpenPageOf(Plan);
 
-    private static bool CanOpenPageOf(ArchivePlanRow plan) => plan.Page is not null && plan.State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported;
+    private static bool CanOpenPageOf(ArchivePlanRow plan) => plan.OffersPage;
 
     /// <summary>The app tried to download the archive and could not, so it can be tried again.</summary>
     public bool CanRetry => Plan.CanRetry;

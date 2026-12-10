@@ -59,6 +59,12 @@ public interface IMissingArchives : IDisposable
     bool HasPagesToOpen { get; }
 
     /// <summary>
+    /// Every archive that has a page has had it opened, and some still wait. <see cref="OpenPages"/> then opens them
+    /// again, for a browser download that failed after its page was opened.
+    /// </summary>
+    bool HasPagesToReopen => false;
+
+    /// <summary>
     /// Opens the next batch of download pages of the archives that have one, in the user's browser, and returns how many
     /// it opened. Press again while <see cref="HasPagesToOpen"/> is set.
     /// </summary>

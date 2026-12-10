@@ -94,6 +94,8 @@ public partial class WabbajackModlistViewModelTests(IServiceProvider provider) :
             return 0;
         }
 
+        public int OpenWaiting(int count) => 0;
+
         public int AttachedPages { get; private set; }
 
         public IDisposable Attach()

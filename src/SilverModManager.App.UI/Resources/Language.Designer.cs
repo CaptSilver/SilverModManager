@@ -6603,6 +6603,51 @@ namespace SilverModManager.App.UI.Resources {
         }
 
         /// <summary>
+        ///   Looks up a localized string similar to Open pages again.
+        /// </summary>
+        public static string CollectionUpdate_Missing_OpenPagesAgain {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_OpenPagesAgain", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Download pages not opened.
+        /// </summary>
+        public static string CollectionUpdate_Missing_NotOpened_Title {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_NotOpened_Title", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Another list's download is running, so the download pages of this list can't be opened from here. Cancel it or wait for it to finish, then close this dialog and run the update again..
+        /// </summary>
+        public static string CollectionUpdate_Missing_Busy_Running {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_Busy_Running", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The downloads are not holding this list's archives now (another list's page or run may have them), so the download pages can't be opened from here. Close this dialog and run the update again..
+        /// </summary>
+        public static string CollectionUpdate_Missing_Busy_Shown {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_Busy_Shown", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} (the app knows no page to open for it).
+        /// </summary>
+        public static string CollectionUpdate_Missing_NoPage {
+            get {
+                return ResourceManager.GetString("CollectionUpdate_Missing_NoPage", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to Not in your library yet, download it from the collection's page.
         /// </summary>
         public static string CollectionUpdate_Missing_NexusReason {

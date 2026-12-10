@@ -66,6 +66,14 @@ public interface IArchiveAcquirer
     int OpenNext(int count);
 
     /// <summary>
+    /// Opens the pages of up to <paramref name="count"/> rows that wait for the user and name a page (Browser, SignIn,
+    /// Manual and Unsupported), and returns how many it opened. Rows that arrived in the library since are not opened:
+    /// the rows are looked up again first. When every such row was opened already and some still wait, they are opened
+    /// again, since a browser download can fail after its page was opened.
+    /// </summary>
+    int OpenWaiting(int count);
+
+    /// <summary>
     /// Tells the acquirer a page is showing its plan, and looks the rows up once to catch what arrived while no page
     /// was. While at least one page is attached the rows are matched against the library as it changes; dispose the
     /// handle when the page goes away. With no page and no run, the acquirer stops watching the library and

@@ -306,6 +306,12 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
         public int MissingHandlesDisposed { get; private set; }
         /// <summary>How many pages are left to open; null means every archive with a page has one waiting until the flow asks.</summary>
         public int? PagesLeft { get; set; }
+        /// <summary>The refusal <see cref="IMissingArchives.OpenPages"/> raises, as a source does when it cannot open the pages right now.</summary>
+        public Exception? OpenPagesThrows { get; init; }
+        /// <summary>What the dialog lists once pages were opened, for archives that arrived meanwhile; null keeps the list.</summary>
+        public MissingArchive[]? ArchivesAfterOpen { get; init; }
+        /// <summary>Every page was opened already and some archives still wait.</summary>
+        public bool PagesToReopen { get; init; }
         /// <summary>How many earlier missing lists were still undisposed each time a new one was read.</summary>
         public List<int> HandlesLiveAtRead { get; } = [];
         private int _handlesLive;
@@ -328,11 +334,15 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
 
         private sealed class FakeMissing(FakeUpdate owner) : IMissingArchives
         {
-            public IReadOnlyList<MissingArchive> Archives => owner.MissingArchives;
-            public bool HasPagesToOpen => owner.PagesLeft is { } left ? left > 0 : Archives.Any(static archive => archive.CanOpenPage);
+            private bool _opened;
+            public IReadOnlyList<MissingArchive> Archives => _opened && owner.ArchivesAfterOpen is { } after ? after : owner.MissingArchives;
+            public bool HasPagesToOpen => !owner.PagesToReopen && (owner.PagesLeft is { } left ? left > 0 : Archives.Any(static archive => archive.CanOpenPage));
+            public bool HasPagesToReopen => owner.PagesToReopen;
             public Task<int> OpenPages(CancellationToken ct)
             {
                 owner.Calls.Add("openPages");
+                if (owner.OpenPagesThrows is { } refusal) return Task.FromException<int>(refusal);
+                _opened = true;
                 if (owner.PagesLeft is { } left) owner.PagesLeft = Math.Max(0, left - 1);
                 return Task.FromResult(++owner.PagesOpened);
             }
@@ -544,6 +554,58 @@ public class CollectionUpdateUiTests(IServiceProvider provider) : AUiTest(provid
         var missingDialogs = DialogsShown(windows).Skip(1).Select(d => ((Dialog)d).ViewModel.ButtonDefinitions.Select(b => b.Text).ToArray()).ToArray();
         missingDialogs[1].Should().Contain(Language.CollectionUpdate_Missing_OpenPages);
         missingDialogs[2].Should().NotContain(Language.CollectionUpdate_Missing_OpenPages);
+    }
+
+    [Fact]
+    public async Task AnArchiveSourceThatCannotOpenThePagesRightNowSaysSoInAPlainDialogAndTheMissingDialogStays()
+    {
+        var update = new FakeUpdate(downloaded: false)
+        {
+            DownloadResult = CollectionUpdateDownload.NotAllDownloaded,
+            MissingArchives = TwoMissing,
+            OpenPagesThrows = new SilverModManager.Wabbajack.Acquire.DownloadBusyException("Another list's download is running."),
+        };
+        var windows = Windows(Pressed("accept"), Pressed("open-missing-pages"), Pressed("close"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        var dialogs = DialogsShown(windows);
+        dialogs.Should().HaveCount(4, "review, missing, the refusal, then the missing dialog again");
+        ((Dialog)dialogs[2]).ViewModel.WindowTitle.Should().Be(Language.CollectionUpdate_Missing_NotOpened_Title);
+        TextOf(dialogs[2]).Should().Contain("Another list's download is running.");
+        ((Dialog)dialogs[3]).ViewModel.ButtonDefinitions.Select(b => b.Text).Should().Contain(Language.CollectionUpdate_Missing_OpenPages);
+        update.Calls.Count(call => call == "missing").Should().Be(1, "the same list stays on screen");
+        update.Calls.Should().NotContain("apply");
+        update.MissingHandlesDisposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ThePagesAreOfferedAgainOnceAllOfThemWereOpenedAndSomeArchivesStillWait()
+    {
+        var update = new FakeUpdate(downloaded: false) { DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing, PagesToReopen = true };
+        var windows = Windows(Pressed("accept"), Pressed("open-missing-pages"), Pressed("close"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, Substitute.For<IWindowNotificationService>(), update, CancellationToken.None);
+
+        var buttons = ((Dialog)DialogsShown(windows)[1]).ViewModel.ButtonDefinitions.Select(b => b.Text).ToArray();
+        buttons.Should().Contain(Language.CollectionUpdate_Missing_OpenPagesAgain).And.NotContain(Language.CollectionUpdate_Missing_OpenPages);
+        update.PagesOpened.Should().Be(1, "the button asks the source to open them again");
+    }
+
+    [Fact]
+    public async Task OpeningThePagesWhenEverythingHasArrivedChecksTheUpdateInsteadOfShowingAnEmptyList()
+    {
+        var update = new FakeUpdate(downloaded: false)
+        {
+            DownloadResult = CollectionUpdateDownload.NotAllDownloaded, MissingArchives = TwoMissing, ArchivesAfterOpen = [], DownloadedWhenCheckedAgain = true,
+        };
+        var toasts = Substitute.For<IWindowNotificationService>();
+        var windows = Windows(Pressed("accept"), Pressed("open-missing-pages"));
+
+        await CollectionUpdateFlow.Run(Provider, windows, toasts, update, CancellationToken.None);
+
+        update.Calls.Should().ContainInOrder("download", "missing", "openPages", "isDownloaded", "apply");
+        DialogsShown(windows).Should().HaveCount(2, "no dialog says the source could not name the missing archives");
     }
 
     [Fact]

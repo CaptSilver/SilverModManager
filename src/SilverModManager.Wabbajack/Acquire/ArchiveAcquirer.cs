@@ -321,23 +321,48 @@ public sealed class ArchiveAcquirer(
         }
     }
 
-    public int OpenNext(int count)
+    public int OpenNext(int count) => OpenPages(count, static row => row.State == ArchiveState.Browser && row.Page is not null, reopen: false);
+
+    public int OpenWaiting(int count)
+    {
+        // A row that arrived since the plan was last matched must not get its page opened.
+        Recheck();
+        return OpenPages(count, static row => row.OffersPage, reopen: true);
+    }
+
+    /// <summary>
+    /// Opens the pages of up to <paramref name="count"/> unopened rows that <paramref name="opens"/> accepts. With
+    /// <paramref name="reopen"/>, a call that finds every such row opened already clears their flags first: the rows
+    /// still here still wait, so a download that failed after its page was opened gets another chance.
+    /// </summary>
+    private int OpenPages(int count, Func<ArchivePlanRow, bool> opens, bool reopen)
     {
         List<Uri> pages = [];
         lock (_lock)
         {
-            for (var i = 0; i < _rows.Length && pages.Count < count; i++)
+            TakeUnopened(count, opens, pages);
+            if (pages.Count == 0 && reopen)
             {
-                var row = _rows[i];
-                if (row.State != ArchiveState.Browser || row.Opened || row.Page is not { } page) continue;
-                _rows[i] = row with { Opened = true };
-                pages.Add(page);
+                for (var i = 0; i < _rows.Length; i++)
+                    if (opens(_rows[i]) && _rows[i].Opened) _rows[i] = _rows[i] with { Opened = false };
+                TakeUnopened(count, opens, pages);
             }
         }
 
         foreach (var page in pages) osInterop.OpenUri(page);
         if (pages.Count > 0) Notify(PlanChanged, Plan);
         return pages.Count;
+    }
+
+    private void TakeUnopened(int count, Func<ArchivePlanRow, bool> opens, List<Uri> pages)
+    {
+        for (var i = 0; i < _rows.Length && pages.Count < count; i++)
+        {
+            var row = _rows[i];
+            if (!opens(row) || row.Opened || row.Page is not { } page) continue;
+            _rows[i] = row with { Opened = true };
+            pages.Add(page);
+        }
     }
 
     public IDisposable Attach()

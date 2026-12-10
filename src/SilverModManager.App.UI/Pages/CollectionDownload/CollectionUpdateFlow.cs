@@ -160,11 +160,26 @@ internal static class CollectionUpdateFlow
                 ButtonDefinitionId pressed;
                 do
                 {
-                    pressed = (await windowManager.ShowDialog(MissingDialog(update, missing.Archives, missing.HasPagesToOpen), DialogWindowType.Modal)).ButtonId;
+                    pressed = (await windowManager.ShowDialog(MissingDialog(update, missing.Archives, missing.HasPagesToOpen, missing.HasPagesToReopen), DialogWindowType.Modal)).ButtonId;
                     if (pressed != OpenMissingPagesId) continue;
 
-                    var opened = await missing.OpenPages(cancellationToken);
-                    logger.LogInformation("Opened {Count} download pages for the missing archives of `{Name}`", opened, update.Name);
+                    try
+                    {
+                        var opened = await missing.OpenPages(cancellationToken);
+                        logger.LogInformation("Opened {Count} download pages for the missing archives of `{Name}`", opened, update.Name);
+                    }
+                    catch (UserFacingException e)
+                    {
+                        logger.LogWarning(e, "The download pages of the missing archives of `{Name}` were not opened: {Reason}", update.Name, e.Message);
+                        await windowManager.ShowDialog(
+                            DialogFactory.CreateStandardDialog(Language.CollectionUpdate_Missing_NotOpened_Title, new StandardDialogParameters { Text = MarkdownText.Message(e) }, [DialogStandardButtons.Close]),
+                            DialogWindowType.Modal);
+                        continue;
+                    }
+
+                    // Everything may have arrived while the pages were opened. A list with nothing in it is the dialog
+                    // for a source that could not name the archives, so the update is checked instead.
+                    if (missing.Archives.Count == 0) pressed = CheckAgainId;
                 } while (pressed == OpenMissingPagesId);
 
                 if (pressed != CheckAgainId) return false;
@@ -177,7 +192,7 @@ internal static class CollectionUpdateFlow
         }
     }
 
-    private static IDialog MissingDialog(ICollectionUpdate update, IReadOnlyList<MissingArchive> archives, bool canOpenPages)
+    private static IDialog MissingDialog(ICollectionUpdate update, IReadOnlyList<MissingArchive> archives, bool canOpenPages, bool canReopenPages)
     {
         var name = MarkdownText.InlineMidLine(update.Name);
         var version = MarkdownText.InlineMidLine(update.NewVersionText);
@@ -191,6 +206,7 @@ internal static class CollectionUpdateFlow
 
         List<DialogButtonDefinition> buttons = [DialogStandardButtons.Close];
         if (canOpenPages) buttons.Add(new DialogButtonDefinition(Language.CollectionUpdate_Missing_OpenPages, OpenMissingPagesId, ButtonAction.None, ButtonStyling.Default));
+        else if (canReopenPages) buttons.Add(new DialogButtonDefinition(Language.CollectionUpdate_Missing_OpenPagesAgain, OpenMissingPagesId, ButtonAction.None, ButtonStyling.Default));
         buttons.Add(new DialogButtonDefinition(Language.CollectionUpdate_Missing_CheckAgain, CheckAgainId, ButtonAction.Accept, ButtonStyling.Primary));
         return DialogFactory.CreateStandardDialog(Language.CollectionUpdate_Missing_Title, new StandardDialogParameters { Text = text }, buttons.ToArray());
     }

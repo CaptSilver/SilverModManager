@@ -106,6 +106,7 @@ internal sealed class RecordingAcquirer : IArchiveAcquirer
 
     public void Cancel() => Cancels++;
     public int OpenNext(int count) => 0;
+    public int OpenWaiting(int count) => 0;
     public IDisposable Attach() => System.Reactive.Disposables.Disposable.Empty;
     public void Recheck() { }
     public void Release() { }

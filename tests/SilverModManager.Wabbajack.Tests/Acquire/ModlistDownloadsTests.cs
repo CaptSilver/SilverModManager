@@ -168,6 +168,28 @@ public class ModlistDownloadsTests
     }
 
     [Fact]
+    public async Task AResumeThatEndsNormallyLogsTheListAndHowManyArchivesItSetOutToFetch()
+    {
+        PendingDownload.Set(_settings, Skyrim.Id);
+        _planner.Plan = MixedPlan();
+
+        await _downloads.Resume(CancellationToken.None);
+
+        _log.Messages(LogLevel.Information).Should().Contain("The resumed download of 'Skyrim list' ended after setting out to fetch 3 archives");
+    }
+
+    [Fact]
+    public async Task AResumeWithNothingLeftToFetchAutomaticallyLogsThatToo()
+    {
+        PendingDownload.Set(_settings, Skyrim.Id);
+        _planner.Plan = new ArchivePlan([Row(ArchiveState.Have, "have.7z"), Row(ArchiveState.Browser, "nexus.7z")]);
+
+        await _downloads.Resume(CancellationToken.None);
+
+        _log.Messages(LogLevel.Information).Should().Contain("The resumed download of 'Skyrim list' ended; nothing was downloaded because no archive was left to fetch automatically");
+    }
+
+    [Fact]
     public async Task AStartDuringAResumesPlanningDoesNotRunTheListTwice()
     {
         PendingDownload.Set(_settings, Skyrim.Id);

@@ -1005,7 +1005,36 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
 
         missing.Archives.Should().Equal(
             new MissingArchive("Needs-Browser.7z", "Needs a download in your browser", CanOpenPage: true),
-            new MissingArchive("By-Hand.zip", "Needs a manual download: Download it from the author's page", CanOpenPage: false));
+            new MissingArchive("By-Hand.zip", "Needs a manual download: Download it from the author's page (the app knows no page to open for it)", CanOpenPage: false));
+    }
+
+    [Theory]
+    [InlineData(ArchiveState.Manual)]
+    [InlineData(ArchiveState.SignIn)]
+    [InlineData(ArchiveState.Unsupported)]
+    public async Task ManualSignInAndUnsupportedArchivesWithAPageCanHaveItOpenedFromTheDialog(ArchiveState state)
+    {
+        var (update, _, _, _, _) = await MissingSetup(MissingRow(state, "Somewhere.7z"));
+        await update.Download(CancellationToken.None);
+
+        using var missing = await update.Missing(CancellationToken.None);
+
+        missing.Archives.Should().ContainSingle().Which.CanOpenPage.Should().BeTrue();
+        missing.HasPagesToOpen.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnArchiveWithNoPageSaysSoAndOffersNothingToOpen()
+    {
+        var (update, _, _, _, _) = await MissingSetup(MissingRow(ArchiveState.Manual, "By-Hand.zip", withPage: false));
+        await update.Download(CancellationToken.None);
+
+        using var missing = await update.Missing(CancellationToken.None);
+
+        missing.Archives.Should().ContainSingle().Which.Reason.Should().Be(
+            string.Format(Language.CollectionUpdate_Missing_NoPage, "Needs a manual download"));
+        missing.HasPagesToOpen.Should().BeFalse();
+        missing.HasPagesToReopen.Should().BeFalse();
     }
 
     [Fact]
@@ -1036,7 +1065,7 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
     public async Task OpeningThePagesUsesThePlanTheAcquirerAlreadyHoldsForThisList()
     {
         var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
-        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
+        acquirer.OpenWaiting(IArchiveAcquirer.OpenBatchSize).Returns(1);
         await update.Download(CancellationToken.None);
         using var missing = await update.Missing(CancellationToken.None);
 
@@ -1046,55 +1075,79 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
     }
 
     [Fact]
-    public async Task OpeningThePagesAfterAnotherListTookTheAcquirerPlansThisListAgainFirst()
+    public async Task OpeningThePagesAfterAnotherListTookTheAcquirerSaysSoAndDoesNotPlanThisListAgain()
     {
         var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
         acquirer.Plan.Returns(new ArchivePlan([], LibraryFileId.From(EntityId.From(1))));
-        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
         await update.Download(CancellationToken.None);
         using var missing = await update.Missing(CancellationToken.None);
 
-        await missing.OpenPages(CancellationToken.None);
+        var open = async () => await missing.OpenPages(CancellationToken.None);
 
-        updater.Downloads.Should().Be(2);
+        (await open.Should().ThrowAsync<DownloadBusyException>()).Which.Message.Should().Be(Language.CollectionUpdate_Missing_Busy_Shown)
+            .And.Contain("run the update again");
+        updater.Downloads.Should().Be(1, "planning the list again would be a download with no progress and no way to cancel it");
+        acquirer.DidNotReceive().OpenWaiting(Arg.Any<int>());
     }
 
     [Fact]
-    public async Task OpeningThePagesPlansThisListAgainWhenTheAcquirerHoldsItsPlanWithoutRows()
+    public async Task OpeningThePagesWhileAnotherListIsDownloadingNamesThatDownload()
+    {
+        var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
+        acquirer.Plan.Returns(new ArchivePlan([MissingRow(ArchiveState.Automatic, "Other.7z")], LibraryFileId.From(EntityId.From(1))));
+        acquirer.Status.Returns(new AcquireStatus(LibraryFileId.From(EntityId.From(1)), true, 0, 1, 0, TimeSpan.Zero, []));
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+
+        var open = async () => await missing.OpenPages(CancellationToken.None);
+
+        (await open.Should().ThrowAsync<DownloadBusyException>()).Which.Message.Should().Be(Language.CollectionUpdate_Missing_Busy_Running)
+            .And.Contain("run the update again");
+        updater.Downloads.Should().Be(1);
+        missing.HasPagesToOpen.Should().BeTrue("the dialog stays as it was");
+    }
+
+    [Fact]
+    public async Task OpeningThePagesWhenTheAcquirerHoldsThisListsPlanWithoutRowsSaysSoAndDoesNotPlanItAgain()
     {
         var (update, updater, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
         acquirer.Plan.Returns(new ArchivePlan([], LibraryFileId.From(two.Id)));
-        acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize).Returns(1);
         await update.Download(CancellationToken.None);
         using var missing = await update.Missing(CancellationToken.None);
 
-        await missing.OpenPages(CancellationToken.None);
+        var open = async () => await missing.OpenPages(CancellationToken.None);
 
-        updater.Downloads.Should().Be(2, "a plan with no rows has nothing to open");
+        (await open.Should().ThrowAsync<DownloadBusyException>()).Which.Message.Should().Be(Language.CollectionUpdate_Missing_Busy_Shown)
+            .And.Contain("run the update again", "closing the dialog and updating again is the way out of every busy state");
+        updater.Downloads.Should().Be(1, "a plan with no rows has nothing to open");
     }
 
     [Fact]
-    public async Task OpeningThePagesOpensOneBatchAndOffersMoreWhileBrowserRowsAreUnopened()
+    public async Task OpeningThePagesOpensOneBatchAndOffersMoreWhilePagesAreUnopenedThenOffersToOpenThemAgain()
     {
         var (update, _, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
-        acquirer.OpenNext(Arg.Any<int>()).Returns(1);
+        acquirer.OpenWaiting(Arg.Any<int>()).Returns(1);
         await update.Download(CancellationToken.None);
         using var missing = await update.Missing(CancellationToken.None);
         missing.HasPagesToOpen.Should().BeTrue();
 
         await missing.OpenPages(CancellationToken.None);
 
-        acquirer.Received().OpenNext(IArchiveAcquirer.OpenBatchSize);
-        acquirer.DidNotReceive().OpenNext(int.MaxValue);
-        missing.HasPagesToOpen.Should().BeTrue("the plan still has an unopened Browser row");
+        acquirer.Received().OpenWaiting(IArchiveAcquirer.OpenBatchSize);
+        acquirer.DidNotReceive().OpenWaiting(int.MaxValue);
+        missing.HasPagesToOpen.Should().BeTrue("the plan still has an unopened row");
 
         acquirer.Plan.Returns(new ArchivePlan([MissingRow(ArchiveState.Browser, "Needs-Browser.7z") with { Opened = true }], LibraryFileId.From(two.Id)));
         await missing.OpenPages(CancellationToken.None);
         missing.HasPagesToOpen.Should().BeFalse();
+        missing.HasPagesToReopen.Should().BeTrue("the download may have failed after the page was opened");
+
+        await missing.OpenPages(CancellationToken.None);
+        acquirer.Received(3).OpenWaiting(IArchiveAcquirer.OpenBatchSize);
     }
 
     [Fact]
-    public async Task ACheckedAgainListDoesNotOfferPagesThatTheAcquirerAlreadyOpened()
+    public async Task ACheckedAgainListDoesNotOfferPagesThatTheAcquirerAlreadyOpenedButOffersToOpenThemAgain()
     {
         var (update, _, acquirer, _, two) = await MissingSetup(MissingRow(ArchiveState.Browser, "Needs-Browser.7z"));
         acquirer.Plan.Returns(new ArchivePlan([MissingRow(ArchiveState.Browser, "Needs-Browser.7z") with { Opened = true }], LibraryFileId.From(two.Id)));
@@ -1103,6 +1156,38 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
         using var missing = await update.Missing(CancellationToken.None);
 
         missing.HasPagesToOpen.Should().BeFalse("the fresh rows never carry Opened; the acquirer's plan knows the user opened them");
+        missing.HasPagesToReopen.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnArchiveThatArrivedBeforeThePagesAreOpenedLeavesTheDialogsListAndTheOffer()
+    {
+        var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Arrives.7z"), MissingRow(ArchiveState.Manual, "Still-Missing-Long-Name.7z"));
+        acquirer.OpenWaiting(Arg.Any<int>()).Returns(1);
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+        updater.Missing = [MissingRow(ArchiveState.Manual, "Still-Missing-Long-Name.7z")];
+
+        await missing.OpenPages(CancellationToken.None);
+
+        missing.Archives.Select(a => a.Name).Should().Equal("Still-Missing-Long-Name.7z");
+        missing.HasPagesToOpen.Should().BeTrue("the row left behind still names a page");
+    }
+
+    [Fact]
+    public async Task WhenEveryArchiveArrivedTheOfferGoesAndNothingIsListed()
+    {
+        var (update, updater, acquirer, _, _) = await MissingSetup(MissingRow(ArchiveState.Browser, "Arrives.7z"));
+        await update.Download(CancellationToken.None);
+        using var missing = await update.Missing(CancellationToken.None);
+        updater.Missing = [];
+        acquirer.Plan.Returns(new ArchivePlan([], LibraryFileId.From(EntityId.From(1))));
+
+        await missing.OpenPages(CancellationToken.None);
+
+        missing.Archives.Should().BeEmpty();
+        missing.HasPagesToOpen.Should().BeFalse();
+        missing.HasPagesToReopen.Should().BeFalse();
     }
 
     [Fact]
@@ -1124,7 +1209,7 @@ public class WabbajackUpdateUiTests(IServiceProvider provider) : AUiTest(provide
 
         var read = async () => await update.Missing(CancellationToken.None);
 
-        await read.Should().ThrowAsync<Exception>();
+        await read.Should().ThrowExactlyAsync<KeyNotFoundException>("the group the update reads is gone");
         hold.Disposed.Should().Be(1);
     }
 

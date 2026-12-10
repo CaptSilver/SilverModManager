@@ -195,11 +195,7 @@ public sealed class WabbajackCollectionUpdate : ICollectionUpdate
             var loadout = LoadoutOf();
             var rows = await _updater.MissingArchives(loadout, file, ct);
 
-            // The rows just read never carry Opened. When the acquirer holds this list's plan, it knows which pages the
-            // user opened already, and offering them again would open nothing.
-            var plan = acquirer.Plan;
-            var toOpen = plan.Modlist == LibraryFileId.From(file.Id) && plan.Rows.Count > 0 ? plan.Rows.Any(IsUnopened) : rows.Any(MissingModlistArchives.IsOpenable);
-            return new MissingModlistArchives(this, file, loadout, rows, toOpen, hold);
+            return new MissingModlistArchives(this, file, loadout, rows, hold);
         }
         catch
         {
@@ -208,41 +204,84 @@ public sealed class WabbajackCollectionUpdate : ICollectionUpdate
         }
     }
 
-    private static bool IsUnopened(ArchivePlanRow row) => MissingModlistArchives.IsOpenable(row) && !row.Opened;
-
     /// <summary>
     /// The missing archives worded as the list page words them. The pages open through the acquirer, as "Open next five"
     /// does on that page: it marks the rows opened and expects the user's Nexus Mods downloads, which a bare browser
-    /// launch would not.
+    /// launch would not. The dialog lists what is missing as of the last read: opening pages reads it again, so an
+    /// archive that arrived meanwhile leaves the list and its page is not opened.
     /// </summary>
-    private sealed class MissingModlistArchives(
-        WabbajackCollectionUpdate owner, WabbajackModlistLibraryFile.ReadOnly file, LoadoutId loadout, IReadOnlyList<ArchivePlanRow> rows, bool hasPagesToOpen, IDisposable hold) : IMissingArchives
+    private sealed class MissingModlistArchives : IMissingArchives
     {
-        public IReadOnlyList<MissingArchive> Archives { get; } = [.. rows.Select(static row => new MissingArchive(row.Archive.Name, ReasonOf(row), CanOpenPage: IsOpenable(row)))];
+        private readonly WabbajackCollectionUpdate _owner;
+        private readonly WabbajackModlistLibraryFile.ReadOnly _file;
+        private readonly LoadoutId _loadout;
+        private readonly IDisposable _hold;
 
-        public bool HasPagesToOpen { get; private set; } = hasPagesToOpen;
+        public MissingModlistArchives(WabbajackCollectionUpdate owner, WabbajackModlistLibraryFile.ReadOnly file, LoadoutId loadout, IReadOnlyList<ArchivePlanRow> rows, IDisposable hold)
+        {
+            _owner = owner;
+            _file = file;
+            _loadout = loadout;
+            _hold = hold;
+            Read(rows);
+        }
 
-        internal static bool IsOpenable(ArchivePlanRow row) => row.State == ArchiveState.Browser && row.Page is not null;
+        public IReadOnlyList<MissingArchive> Archives { get; private set; } = [];
+
+        public bool HasPagesToOpen { get; private set; }
+
+        public bool HasPagesToReopen { get; private set; }
+
+        private IArchiveAcquirer Acquirer => _owner._services.GetRequiredService<IArchiveAcquirer>();
+
+        /// <summary>Whether the acquirer shows this list's rows, which are what the pages open from and where opened pages are recorded.</summary>
+        private bool Holds(ArchivePlan plan) => plan.Modlist == LibraryFileId.From(_file.Id) && plan.Rows.Count > 0;
+
+        private void Read(IReadOnlyList<ArchivePlanRow> rows)
+        {
+            Archives = [.. rows.Select(static row => new MissingArchive(row.Archive.Name, ReasonOf(row), CanOpenPage: row.OffersPage))];
+
+            // The rows just read never carry Opened. When the acquirer holds this list's plan, it knows which pages the
+            // user opened already, and offering them again would open nothing.
+            var plan = Acquirer.Plan;
+            var opened = Holds(plan) ? plan.Rows.Where(static row => row.Opened).Select(static row => row.Archive.XxHash64).ToHashSet() : [];
+            var withPage = rows.Where(static row => row.OffersPage).ToList();
+            HasPagesToOpen = withPage.Any(row => !opened.Contains(row.Archive.XxHash64));
+            HasPagesToReopen = withPage.Count > 0 && !HasPagesToOpen;
+        }
 
         public async Task<int> OpenPages(CancellationToken ct)
         {
-            var acquirer = owner._services.GetRequiredService<IArchiveAcquirer>();
-            // Another list's run or page may have taken the acquirer since, or its rows were dropped while no page held
-            // them; planning this list again puts them back.
+            // Read first: an archive that arrived since the dialog was built has no page to open, and when none is left
+            // there is nothing to do. The acquirer matches its own rows against the library again before it opens any.
+            var current = await _owner._updater.MissingArchives(_loadout, _file, ct);
+            if (!current.Any(static row => row.OffersPage))
+            {
+                Read(current);
+                return 0;
+            }
+
+            var acquirer = Acquirer;
             var plan = acquirer.Plan;
-            if (plan.Modlist != LibraryFileId.From(file.Id) || plan.Rows.Count == 0) await owner._updater.Download(file, loadout, ct);
+            // Another list's run or page may have taken the acquirer since. Planning this list again would be a whole
+            // download with no progress and no way to cancel it, so the user is told instead.
+            if (!Holds(plan))
+                throw new DownloadBusyException(acquirer.Status is { IsRunning: true } ? Language.CollectionUpdate_Missing_Busy_Running : Language.CollectionUpdate_Missing_Busy_Shown);
+
             // One batch per press, as on the list page: a list can leave hundreds of pages and a browser cannot take them at once.
-            var opened = acquirer.OpenNext(IArchiveAcquirer.OpenBatchSize);
-            HasPagesToOpen = acquirer.Plan.Rows.Any(IsUnopened);
+            var opened = acquirer.OpenWaiting(IArchiveAcquirer.OpenBatchSize);
+            // Opening changes no archive's state, only which pages the acquirer has marked opened.
+            Read(current);
             return opened;
         }
 
-        public void Dispose() => hold.Dispose();
+        public void Dispose() => _hold.Dispose();
 
         private static string ReasonOf(ArchivePlanRow row)
         {
             var state = WabbajackModlistText.State(row);
-            return string.IsNullOrEmpty(row.Reason) ? state : $"{state}: {row.Reason}";
+            var reason = string.IsNullOrEmpty(row.Reason) ? state : $"{state}: {row.Reason}";
+            return row.SendsToPage && row.Page is null ? string.Format(Language.CollectionUpdate_Missing_NoPage, reason) : reason;
         }
     }
 

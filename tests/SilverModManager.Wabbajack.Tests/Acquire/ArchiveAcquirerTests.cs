@@ -195,6 +195,87 @@ public class ArchiveAcquirerTests(ITestOutputHelper helper) : AcquireTestBase<Ar
         Acquirer.Plan.Rows.Should().OnlyContain(r => r.Opened);
     }
 
+    private static ArchivePlanRow WaitingRow(ArchiveState state, FileIdentity hash, string name, bool withPage = true)
+        => new(Entry(new ManualState(new Uri("https://example.test/m"), "get it"), hash, name: name), state, null, withPage ? new Uri($"https://example.test/{name}") : null, null);
+
+    private static ulong _waitingHashes = 0x5000;
+
+    private static FileIdentity NextHash() => Xx64.From(Interlocked.Increment(ref _waitingHashes));
+
+    private OpenedUris Opened => ServiceProvider.GetRequiredService<OpenedUris>();
+
+    [Fact]
+    public void OpenWaitingOpensTheBrowserSignInManualAndUnsupportedPagesInBatchesAndSkipsRowsWithoutOne()
+    {
+        using var page = Acquirer.Attach();
+        Acquirer.Show(new ArchivePlan([
+            WaitingRow(ArchiveState.Browser, NextHash(), "browser.7z"),
+            WaitingRow(ArchiveState.SignIn, NextHash(), "signin.7z"),
+            WaitingRow(ArchiveState.Manual, NextHash(), "manual.7z"),
+            WaitingRow(ArchiveState.Unsupported, NextHash(), "odd.7z"),
+            WaitingRow(ArchiveState.Manual, NextHash(), "nopage.7z", withPage: false),
+        ]));
+
+        Acquirer.OpenWaiting(3).Should().Be(3);
+        Acquirer.OpenWaiting(3).Should().Be(1);
+
+        Opened.Opened.Select(uri => uri.Segments[^1]).Should().Equal("browser.7z", "signin.7z", "manual.7z", "odd.7z");
+        Acquirer.Plan.Rows.Where(row => row.Opened).Select(row => row.Archive.Name).Should().Equal("browser.7z", "signin.7z", "manual.7z", "odd.7z");
+    }
+
+    [Fact]
+    public async Task OpenWaitingDoesNotOpenAPageForAnArchiveThatArrivedInTheLibrary()
+    {
+        await using var arrived = await CreateTestArchive(new Dictionary<RelativePath, byte[]> { [RelativePath.FromUnsanitizedInput("a.txt")] = "arrived"u8.ToArray() });
+        var arrivedHash = Hash64(await arrived.Path.ReadAllBytesAsync());
+        using var page = Acquirer.Attach();
+        Acquirer.Show(new ArchivePlan([
+            WaitingRow(ArchiveState.Manual, arrivedHash, "arrived.7z"),
+            WaitingRow(ArchiveState.Manual, NextHash(), "waiting.7z"),
+        ]));
+        await RegisterLocalArchive(arrived.Path);
+
+        Acquirer.OpenWaiting(5).Should().Be(1);
+
+        Opened.Opened.Select(uri => uri.Segments[^1]).Should().Equal("waiting.7z");
+        Acquirer.Plan.Rows.Select(row => row.State).Should().Equal(ArchiveState.Have, ArchiveState.Manual);
+    }
+
+    [Fact]
+    public async Task OpenWaitingOpensTheRowsThatStillWaitAgainOnceEveryPageWasOpened()
+    {
+        await using var arrived = await CreateTestArchive(new Dictionary<RelativePath, byte[]> { [RelativePath.FromUnsanitizedInput("b.txt")] = "later"u8.ToArray() });
+        var arrivedHash = Hash64(await arrived.Path.ReadAllBytesAsync());
+        using var page = Acquirer.Attach();
+        Acquirer.Show(new ArchivePlan([
+            WaitingRow(ArchiveState.Browser, arrivedHash, "later.7z"),
+            WaitingRow(ArchiveState.Browser, NextHash(), "failed.7z"),
+            WaitingRow(ArchiveState.Manual, NextHash(), "manual.7z"),
+        ]));
+        Acquirer.OpenWaiting(5).Should().Be(3);
+        Acquirer.OpenWaiting(5).Should().Be(3, "every page was opened and all three still wait, so they open again");
+        await RegisterLocalArchive(arrived.Path);
+
+        Acquirer.OpenWaiting(5).Should().Be(2, "the archive that arrived since is not opened again");
+
+        Opened.Opened.Select(uri => uri.Segments[^1]).Skip(6).Should().Equal("failed.7z", "manual.7z");
+    }
+
+    [Fact]
+    public void OpenNextStillOpensOnlyBrowserRows()
+    {
+        using var page = Acquirer.Attach();
+        Acquirer.Show(new ArchivePlan([
+            WaitingRow(ArchiveState.Manual, NextHash(), "manual.7z"),
+            WaitingRow(ArchiveState.SignIn, NextHash(), "signin.7z"),
+            WaitingRow(ArchiveState.Browser, NextHash(), "browser.7z"),
+        ]));
+
+        Acquirer.OpenNext(5).Should().Be(1);
+
+        Opened.Opened.Select(uri => uri.Segments[^1]).Should().Equal("browser.7z");
+    }
+
     [Fact]
     public async Task ABrowserRowIsExpectedFromTheNxmHandlerUntilThePlanIsReleased()
     {
