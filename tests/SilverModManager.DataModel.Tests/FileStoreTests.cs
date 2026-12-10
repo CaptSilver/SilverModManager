@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using DynamicData.Kernel;
 using FluentAssertions;
@@ -321,5 +322,52 @@ public class FileStoreTests : ACyberpunkIsolatedGameTest<FileStoreTests>
         var act = () => new ArchivedFileEntry(new MemoryStreamFactory("a.bin", new MemoryStream([1])), sha1, Size.FromLong(1));
 
         act.Should().Throw<InvalidOperationException>();
+    }
+
+    // Entries are rebuilt per call because an ArchivedFileEntry's stream is consumed by the backup.
+    [Fact]
+    public async Task ConcurrentBackupFilesOnOneStoreKeepEveryFile()
+    {
+        _fileStore.Should().BeOfType<NxFileStore>();
+        const int callers = 16;
+        const int callsPerCaller = 3;
+        var sizes = new[] { 512, 4096, 70_000 };
+
+        // Seed 5000 is backed up by every caller, so the same hash is in flight many times at once.
+        var expected = new ConcurrentDictionary<FileIdentity, byte[]>();
+        ArchivedFileEntry Build(int seed, int length)
+        {
+            var entry = RandomEntry(seed, length, out var bytes);
+            expected[entry.Identity] = bytes;
+            return entry;
+        }
+
+        var gate = new Barrier(callers);
+        var tasks = Enumerable.Range(0, callers).Select(caller => Task.Run(async () =>
+        {
+            gate.SignalAndWait(TestContext.Current.CancellationToken);
+            for (var call = 0; call < callsPerCaller; call++)
+            {
+                var unique = 1000 + caller * 100 + call * 10;
+                var batch = new List<ArchivedFileEntry>
+                {
+                    Build(unique, sizes[0]),
+                    Build(unique + 1, sizes[1]),
+                    Build(unique + 2, sizes[2]),
+                    Build(5000, sizes[1]),
+                    Build(5001 + call, sizes[0]),
+                };
+                await _fileStore.BackupFiles(batch, token: TestContext.Current.CancellationToken);
+            }
+        }, TestContext.Current.CancellationToken)).ToArray();
+
+        await Task.WhenAll(tasks);
+
+        expected.Should().NotBeEmpty();
+        foreach (var (identity, bytes) in expected)
+        {
+            (await _fileStore.HaveFile(identity)).Should().BeTrue($"{identity} was backed up");
+            (await _fileStore.Load(identity, TestContext.Current.CancellationToken)).Should().Equal(bytes);
+        }
     }
 }
