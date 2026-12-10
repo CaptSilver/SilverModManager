@@ -240,6 +240,14 @@ public abstract class WabbajackUpdaterVerbTestBase<TSelf>(ITestOutputHelper help
 
     protected static string[] UpdateArgs(Loadout.ReadOnly loadout, params string[] more)
         => ["wabbajack", "update", "-m", "Fancy List 1.1.wabbajack", "-l", loadout.LoadoutId.ToString(), .. more];
+
+    protected static ArchivePlanRow PlanRow(string name, ArchiveState state)
+        => new(new ArchiveEntry(FileIdentity.XxHash64(NexusMods.Hashing.xxHash3.Hash.From((ulong)name.GetHashCode())), 5_000, name, "", new HttpState(new Uri("https://example.test/" + name), [])),
+            state, null, null, null);
+
+    protected static ModlistUpdatePreviewResult ReviewOf(params ArchivePlanRow[] downloads) => new(
+        downloads, Size.From(5_000), Size.From(9_000),
+        Added: [], Changed: [], Renamed: [], Removed: [], RetriedTextures: [], GameFilesKept: [], UserTweaksKept: [], Warnings: [], ModOrder: [], Plugins: [], Conflicts: []);
 }
 
 /// <summary>
@@ -251,9 +259,7 @@ public class WabbajackUpdateVerbTests(ITestOutputHelper helper) : WabbajackUpdat
 {
     protected override bool WithWindow => true;
 
-    private static ArchivePlanRow Missing(string name)
-        => new(new ArchiveEntry(FileIdentity.XxHash64(NexusMods.Hashing.xxHash3.Hash.From((ulong)name.GetHashCode())), 5_000, name, "", new HttpState(new Uri("https://example.test/" + name), [])),
-            ArchiveState.Automatic, null, null, null);
+    private static ArchivePlanRow Missing(string name) => PlanRow(name, ArchiveState.Automatic);
 
     private static ModlistUpdatePreviewResult Review(IReadOnlyList<RelativePath>? gameFilesKept = null) => new(
         [Missing("big.7z")], Size.From(5_000), Size.From(9_000),
@@ -377,6 +383,24 @@ public class WabbajackUpdateVerbTests(ITestOutputHelper helper) : WabbajackUpdat
     }
 
     [Fact]
+    public async Task UpdateWithYesInTheWindowStartsTheDownloadEvenWhenAnArchiveNeedsTheBrowser()
+    {
+        var loadout = await InstalledOneAndNewOne();
+        Updater.Review(Arg.Any<WabbajackModlistLoadoutGroup.ReadOnly>(), Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<CancellationToken>())
+            .Returns(ReviewOf(PlanRow("hard.7z", ArchiveState.Browser)));
+        Updater.IsDownloaded(Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<LoadoutId>(), Arg.Any<CancellationToken>()).Returns(false);
+        ApplyReturnsTheGroupWithRestorePoint(InstallTx);
+
+        var (exitCode, renderer) = await RunVerb(UpdateArgs(loadout, "--yes", "--skip-missing"));
+        var (refusedExit, _) = await RunVerb(UpdateArgs(loadout, "--yes"));
+
+        exitCode.Should().Be(0);
+        refusedExit.Should().Be(0, "the window can open the browser pages, so nothing is refused up front");
+        await Updater.ReceivedWithAnyArgs(2).Download(default!, default, default);
+        LinesOf(renderer).Should().NotContain(l => l.StartsWith("Installing the new version"));
+    }
+
+    [Fact]
     public async Task UpdateWithYesSkipsTheDownloadWhenTheLibraryHasEveryArchive()
     {
         var loadout = await InstalledOneAndNewOne();
@@ -469,19 +493,91 @@ public class WabbajackUpdateWithoutWindowVerbTests(ITestOutputHelper helper) : W
 {
     protected override bool WithWindow => false;
 
-    [Fact]
-    public async Task UpdateWithYesAndNoWindowRefusesReadably()
+    private async Task<Loadout.ReadOnly> InstalledOneAndNewOne(params ArchivePlanRow[] downloads)
     {
         var loadout = await CreateLoadout();
         await InstallList(loadout.LoadoutId, "Fancy List", "1.0", "fancy");
         await AddListFile("Fancy List", "1.1", "fancy");
+        Updater.Review(Arg.Any<WabbajackModlistLoadoutGroup.ReadOnly>(), Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<CancellationToken>())
+            .Returns(ReviewOf(downloads));
+        Updater.IsDownloaded(Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<LoadoutId>(), Arg.Any<CancellationToken>()).Returns(downloads.Length == 0);
+        Updater.Apply(Arg.Any<WabbajackModlistLoadoutGroup.ReadOnly>(), Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<bool>(), Arg.Any<IReadOnlySet<RelativePath>>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.Arg<WabbajackModlistLoadoutGroup.ReadOnly>()));
+        return loadout;
+    }
+
+    [Fact]
+    public async Task UpdateWithYesAndNoWindowDownloadsAndAppliesWhenEveryArchiveIsAutomatic()
+    {
+        var loadout = await InstalledOneAndNewOne(PlanRow("a.7z", ArchiveState.Automatic), PlanRow("b.7z", ArchiveState.Automatic));
+
+        var (exitCode, renderer) = await RunVerb(UpdateArgs(loadout, "--yes"));
+
+        exitCode.Should().Be(0);
+        Received.InOrder(() =>
+        {
+            Updater.Download(Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), loadout.LoadoutId, Arg.Any<CancellationToken>());
+            Updater.Apply(Arg.Any<WabbajackModlistLoadoutGroup.ReadOnly>(), Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), false, Arg.Any<IReadOnlySet<RelativePath>>(), Arg.Any<CancellationToken>());
+        });
+        LinesOf(renderer).Should().Contain(l => l.StartsWith("Installing the new version"), "a headless run has no window or 'wabbajack status' to show where it is");
+        LinesOf(renderer).Should().Contain("Updated Fancy List from 1.0 to 1.1.");
+    }
+
+    [Theory]
+    [InlineData(ArchiveState.Browser)]
+    [InlineData(ArchiveState.SignIn)]
+    [InlineData(ArchiveState.Manual)]
+    [InlineData(ArchiveState.Unsupported)]
+    [InlineData(ArchiveState.GameFileVersion)]
+    public async Task UpdateWithYesAndNoWindowRefusesBeforeDownloadingWhenAnArchiveNeedsHands(ArchiveState state)
+    {
+        var loadout = await InstalledOneAndNewOne(PlanRow("easy.7z", ArchiveState.Automatic), PlanRow("hard.7z", state));
 
         var (exitCode, renderer) = await RunVerb(UpdateArgs(loadout, "--yes"));
 
         exitCode.Should().Be(CliErrors.RefusalExitCode);
-        LinesOf(renderer).Should().ContainSingle().Which.Should().StartWith("Updating a modlist needs the SilverModManager window to be open");
-        await Updater.DidNotReceiveWithAnyArgs().Review(default, default!, default);
+        var line = LinesOf(renderer).Should().ContainSingle().Which;
+        line.Should().Contain("hard.7z").And.NotContain("easy.7z").And.Contain("--skip-missing");
+        line.Should().NotContain("`", "a refusal is plain text");
+        await Updater.DidNotReceiveWithAnyArgs().Download(default!, default, default);
         await Updater.DidNotReceiveWithAnyArgs().Apply(default, default!, default, default!, default);
+    }
+
+    [Fact]
+    public async Task UpdateWithYesAndNoWindowAppliesWhenTheLibraryGainedTheHandWorkArchiveSinceTheReview()
+    {
+        // The review lists what the library lacked when it was made; the library may have gained the archive since.
+        var loadout = await InstalledOneAndNewOne(PlanRow("hard.7z", ArchiveState.Browser));
+        Updater.IsDownloaded(Arg.Any<WabbajackModlistLibraryFile.ReadOnly>(), Arg.Any<LoadoutId>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        var (exitCode, _) = await RunVerb(UpdateArgs(loadout, "--yes"));
+
+        exitCode.Should().Be(0);
+        await Updater.DidNotReceiveWithAnyArgs().Download(default!, default, default);
+        await Updater.ReceivedWithAnyArgs(1).Apply(default, default!, default, default!, default);
+    }
+
+    [Fact]
+    public async Task UpdateWithYesAndSkipMissingAndNoWindowAppliesDespiteAnArchiveNeedingHands()
+    {
+        var loadout = await InstalledOneAndNewOne(PlanRow("easy.7z", ArchiveState.Automatic), PlanRow("hard.7z", ArchiveState.Manual));
+
+        var (exitCode, _) = await RunVerb(UpdateArgs(loadout, "--yes", "--skip-missing"));
+
+        exitCode.Should().Be(0);
+        await Updater.ReceivedWithAnyArgs(1).Download(default!, default, default);
+        await Updater.ReceivedWithAnyArgs(1).Apply(default, default!, default, default!, default);
+    }
+
+    [Fact]
+    public async Task UpdateWithoutYesAndNoWindowStillPrintsTheReview()
+    {
+        var loadout = await InstalledOneAndNewOne(PlanRow("hard.7z", ArchiveState.Browser));
+
+        var (exitCode, renderer) = await RunVerb(UpdateArgs(loadout));
+
+        exitCode.Should().Be(0);
+        LinesOf(renderer).Should().Contain("Nothing was changed. Run the same command with --yes to apply the update.");
     }
 }
 

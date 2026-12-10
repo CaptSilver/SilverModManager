@@ -244,7 +244,7 @@ public static class Verbs
 
     private sealed record UpdateResultJson(string Modlist, string Installed, string Newer, int? RestorePointRevision, ulong? RestorePointTransaction, string UndoVerb);
 
-    [Verb("wabbajack update", "Moves an installed modlist to a newer version of it. Without --yes it prints what the update would do and changes nothing; with --yes it downloads the missing archives, writes a restore point and installs the new version")]
+    [Verb("wabbajack update", "Moves an installed modlist to a newer version of it. Without --yes it prints what the update would do and changes nothing; with --yes it downloads the missing archives, writes a restore point and installs the new version. It works with SilverModManager closed, but then refuses up front, naming them, if any archive needs a browser, a site sign-in or a manual download (open the window to do those, or pass --skip-missing)")]
     private static async Task<int> Update([Injected] IRenderer renderer, [Injected] IModlistCatalog catalog, [Injected] IConnection connection,
         [Injected] ModlistUpdater updater, [Injected] IServiceProvider services, [Injected] CancellationToken token,
         [Option("m", "modlist", "The new version of the list: its name, its id from 'wabbajack list', or the file name of its .wabbajack in the library")] string modlist,
@@ -255,9 +255,9 @@ public static class Verbs
         [Option("s", "skip-missing", "Apply even when archives are still missing; the files that need them are skipped", true)] bool skipMissing,
         [Option("j", "json", "Print the review, or the result of the update, as JSON", true)] bool json)
     {
-        // The downloads and the install run on the window's job monitor, which a headless main does not have.
-        if (yes && services.GetService<WindowHost>() is null)
-            throw new WindowRequiredException("Updating a modlist needs the SilverModManager window to be open, because the archive downloads and the install run in the app. Open SilverModManager and try again.");
+        // Without the window the update runs in this process. It has no browser pages to open and cannot receive an
+        // nxm:// handoff, so archives that need either are still missing when the download ends.
+        var headless = services.GetService<WindowHost>() is null;
 
         var newFile = WabbajackModlistLibraryFile.Load(connection.Db, catalog.Find(modlist).Id.Value);
         var group = InstalledGroup(catalog, connection.Db, loadout, newFile, from);
@@ -268,6 +268,10 @@ public static class Verbs
         updater.EnsureCanApply(group, newFile);
 
         var preview = await updater.Review(group, newFile, token);
+        if (yes && headless && !skipMissing && ModlistUpdater.NeedingHands(preview.Downloads) is { Count: > 0 } byHand
+            && !await updater.IsDownloaded(newFile, loadout.LoadoutId, token))
+            throw new ModlistUpdateRefusedException(ModlistUpdater.HeadlessRefusal(byHand));
+
         if (json && !yes)
         {
             await renderer.TextLine(JsonSerializer.Serialize(new UpdateReviewJson(name, installed, newFile.Version, preview.Downloads.Count, (long)preview.DownloadSize.Value,
@@ -292,9 +296,17 @@ public static class Verbs
 
         if (preview.Downloads.Count > 0 && !await updater.IsDownloaded(newFile, loadout.LoadoutId, token))
         {
-            if (!json) await renderer.TextLine("Downloading the archives the library lacks. 'wabbajack status' shows how far it has got.");
-            await updater.Download(newFile, loadout.LoadoutId, token);
+            if (!json) await renderer.TextLine(headless
+                ? "Downloading the archives the library lacks."
+                : "Downloading the archives the library lacks. 'wabbajack status' shows how far it has got.");
+            var download = updater.Download(newFile, loadout.LoadoutId, token);
+            if (headless && !json) await ReportDownloadProgress(renderer, services.GetService<IArchiveAcquirer>(), download);
+            await download;
         }
+
+        // 'wabbajack status' cannot reach a headless run, and the install itself reports nothing until it ends.
+        if (headless && !json)
+            await renderer.TextLine("Installing the new version. This can take a long time. If it is interrupted, 'wabbajack undo-update' goes back, or run the update again to continue.");
 
         var applied = await updater.Apply(group, newFile, skipMissing, preview.GameFilesKept.ToHashSet(), token);
         var restorePoint = updater.RestorePointOf(applied);
@@ -311,6 +323,23 @@ public static class Verbs
         await renderer.TextLine("To go back to {0}: {1}", installed, UndoCommand(newFile, loadout));
         await renderer.TextLine("'wabbajack finish-update' releases the restore point and can remove the old version's archives.");
         return 0;
+    }
+
+    private static readonly TimeSpan DownloadReportInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>Prints how many archives have finished each time that number changes, until <paramref name="download"/> ends.</summary>
+    private static async Task ReportDownloadProgress(IRenderer renderer, IArchiveAcquirer? acquirer, Task download)
+    {
+        var reported = -1;
+        while (!download.IsCompleted)
+        {
+            await Task.WhenAny(download, Task.Delay(DownloadReportInterval));
+            if (acquirer?.Status is { IsRunning: true } status && status.Finished != reported)
+            {
+                reported = status.Finished;
+                await renderer.TextLine("Downloaded {0} of {1} archives.", status.Finished, status.Total);
+            }
+        }
     }
 
     private static string UndoCommand(WabbajackModlistLibraryFile.ReadOnly list, Loadout.ReadOnly loadout)

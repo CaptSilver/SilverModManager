@@ -184,6 +184,20 @@ public class ModlistUpdater(IServiceProvider provider)
             throw new ModlistUpdateRefusedException($"{newFile.Name} has been taken down from the gallery, so it is not updated.");
     }
 
+    /// <summary>
+    /// The rows of <paramref name="downloads"/> that a run without a window cannot fetch: the ones that need the
+    /// browser, a site sign-in or the user's hands.
+    /// </summary>
+    public static IReadOnlyList<ArchivePlanRow> NeedingHands(IEnumerable<ArchivePlanRow> downloads)
+        => [.. downloads.Where(row => row.State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported or ArchiveState.GameFileVersion)];
+
+    /// <summary>The refusal text for an update run without the window when <paramref name="byHand"/> could not be fetched.</summary>
+    public static string HeadlessRefusal(IReadOnlyList<ArchivePlanRow> byHand)
+    {
+        var names = string.Join(", ", byHand.Take(5).Select(row => row.Archive.Name)) + (byHand.Count > 5 ? ", ..." : "");
+        return $"These archives cannot be fetched while SilverModManager is closed: {names}. Each needs a browser, a site sign-in or a manual download, or comes from a source or game version the app cannot fetch. Nothing was downloaded or changed. Open SilverModManager and update there to see what each one needs, or pass --skip-missing to skip the files that need them.";
+    }
+
     /// <summary>The archives <paramref name="newFile"/> needs that the library lacks, with the state each stands in and the page to fetch it from.</summary>
     public virtual async Task<IReadOnlyList<ArchivePlanRow>> MissingArchives(LoadoutId loadout, WabbajackModlistLibraryFile.ReadOnly newFile, CancellationToken ct)
     {
