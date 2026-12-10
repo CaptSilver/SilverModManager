@@ -72,6 +72,8 @@ public class UserFacingExceptionGuardTests
         ["SilverModManager.Games.FOMOD.FomodInstallCancelledException"] = "The player closed the FOMOD window; the installer catches it and cancels the install quietly.",
         ["SilverModManager.Games.FOMOD.SavedChoicesDoNotApplyException"] = "Saved choices that do not fit the FOMOD; the installer catches it and falls back to asking.",
         ["SilverModManager.Games.FromSoft.Merge.EsdMerge+Unplaceable"] = "Control flow inside the talk-script merge; caught there and turned into a merge refusal.",
+        ["SilverModManager.Networking.NexusWebApi.NexusRateLimitedException"] = "An HttpRequestException with status 429, so the handlers that already treat a failed Nexus request as 'could not ask' catch it; the account lookup and the update check word it for the player.",
+        ["SilverModManager.Wabbajack.Install.LeaveOutOfArchiveException"] = "Control flow inside the archive build: an input's opener throws it to leave that one file out, and the builder catches it after the reason has been logged and recorded.",
         ["SilverModManager.Networking.GOG.Exceptions.ForbiddenException"] = "Caught by the GOG verbs, which word the failure.",
         ["SilverModManager.Networking.Steam.Exceptions.FailedToGetRequestCode"] = "Caught by the Steam verbs, which word the failure.",
         ["SilverModManager.Networking.Thunderstore.ThunderstoreBlobIntegrityException"] = "A blob whose bytes do not match its content-addressed URL; the index cache catches it and refetches.",
