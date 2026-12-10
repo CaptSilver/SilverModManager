@@ -359,7 +359,7 @@ public sealed class ArchiveAcquirer(
         for (var i = 0; i < _rows.Length && pages.Count < count; i++)
         {
             var row = _rows[i];
-            if (!opens(row) || row.Opened || row.Page is not { } page) continue;
+            if (!opens(row) || row.Opened || !row.HasWebPage || row.Page is not { } page) continue;
             _rows[i] = row with { Opened = true };
             pages.Add(page);
         }

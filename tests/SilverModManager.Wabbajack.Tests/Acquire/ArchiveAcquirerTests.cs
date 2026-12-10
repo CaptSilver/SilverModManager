@@ -204,6 +204,22 @@ public class ArchiveAcquirerTests(ITestOutputHelper helper) : AcquireTestBase<Ar
 
     private OpenedUris Opened => ServiceProvider.GetRequiredService<OpenedUris>();
 
+    [Theory]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("steam://run/1")]
+    [InlineData("javascript:alert(1)")]
+    public void APageThatIsNotAWebAddressIsNeitherOfferedNorOpened(string page)
+    {
+        // A list is someone else's data; only web pages may reach the desktop's opener.
+        var row = WaitingRow(ArchiveState.Manual, NextHash(), "odd.7z") with { Page = new Uri(page) };
+        using var attached = Acquirer.Attach();
+        Acquirer.Show(new ArchivePlan([row, WaitingRow(ArchiveState.Manual, NextHash(), "web.7z")]));
+
+        row.OffersPage.Should().BeFalse();
+        Acquirer.OpenWaiting(5).Should().Be(1);
+        Opened.Opened.Should().ContainSingle().Which.Scheme.Should().Be("https");
+    }
+
     [Fact]
     public void OpenWaitingOpensTheBrowserSignInManualAndUnsupportedPagesInBatchesAndSkipsRowsWithoutOne()
     {

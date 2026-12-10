@@ -62,8 +62,14 @@ public sealed record ArchivePlanRow(ArchiveEntry Archive, ArchiveState State, st
     /// <summary>The row waits for the user to fetch the archive from a page: a browser, sign-in, manual or unsupported source.</summary>
     public bool SendsToPage => State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported;
 
-    /// <summary>The row sends the user to a page and names one, so there is something to open.</summary>
-    public bool OffersPage => SendsToPage && Page is not null;
+    /// <summary>
+    /// The page is a web address. A list is someone else's data, so a page with any other scheme (a local file, an
+    /// app link) is never handed to the desktop to open.
+    /// </summary>
+    public bool HasWebPage => Page is { } page && (page.Scheme == Uri.UriSchemeHttp || page.Scheme == Uri.UriSchemeHttps);
+
+    /// <summary>The row sends the user to a page and names a web address, so there is something to open.</summary>
+    public bool OffersPage => SendsToPage && HasWebPage;
 
     /// <summary>
     /// A retry can fetch it: its download failed, or it is an automatic row that still carries the reason of an
