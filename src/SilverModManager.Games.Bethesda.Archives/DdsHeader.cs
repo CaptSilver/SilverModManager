@@ -101,6 +101,124 @@ internal static class DdsHeader
         return buffer;
     }
 
+    /// <summary>What a DDS header says about the texture that follows it.</summary>
+    internal readonly record struct Description(int Width, int Height, int MipLevels, uint DxgiFormat, bool IsCubeMap, int DataOffset);
+
+    private const int LegacyHeaderLength = 128, Dx10HeaderLength = 148;
+    private const uint CapsCubeMap = 0x200, CapsAllCubeFaces = 0xFC00, CapsVolume = 0x200000;
+
+    // Names some writers use for formats DirectXTex spells differently.
+    private static readonly Dictionary<string, uint> FourCcAliases = new()
+    {
+        ["ATI1"] = 80,
+        ["ATI2"] = 83,
+        ["DXT2"] = 74,
+        ["DXT4"] = 77,
+    };
+
+    /// <summary>
+    /// Reads the size, mip count and format a BA2 texture entry records from the start of a DDS file. Fails with the
+    /// reason when the bytes are not a DDS this reader understands: a 3D texture, an array, a cube map missing faces,
+    /// a pixel format with no DXGI equivalent, or a size a BA2 record cannot hold.
+    /// </summary>
+    public static bool TryDescribe(ReadOnlySpan<byte> dds, out Description description, out string problem)
+    {
+        description = default;
+        if (dds.Length < LegacyHeaderLength || !dds[..4].SequenceEqual("DDS "u8)
+            || BinaryPrimitives.ReadUInt32LittleEndian(dds[4..]) != HeaderSize
+            || BinaryPrimitives.ReadUInt32LittleEndian(dds[76..]) != PixelFormatSize)
+        {
+            problem = "it does not start with a DDS header";
+            return false;
+        }
+
+        var height = At(dds, 12);
+        var width = At(dds, 16);
+        var mips = Math.Max(1u, At(dds, 28));
+        var caps2 = At(dds, 112);
+        if (width is 0 or > ushort.MaxValue || height is 0 or > ushort.MaxValue)
+        {
+            problem = $"its size is {width} x {height}, which a BA2 record cannot hold";
+            return false;
+        }
+
+        if (mips > byte.MaxValue)
+        {
+            problem = $"it has {mips} mip levels, more than a BA2 record can count";
+            return false;
+        }
+
+        var pixelFormat = new PixelFormat(At(dds, 80), At(dds, 84), At(dds, 88), At(dds, 92), At(dds, 96), At(dds, 100), At(dds, 104));
+        uint format;
+        bool cube;
+        int dataOffset;
+        if (pixelFormat.Flags == PfFourCc && pixelFormat.FourCc == FourCc("DX10"))
+        {
+            if (dds.Length < Dx10HeaderLength)
+            {
+                problem = "it ends inside its DX10 header";
+                return false;
+            }
+
+            format = At(dds, 128);
+            if (At(dds, 132) != Dx10Texture2D || At(dds, 140) != 1)
+            {
+                problem = $"it is not a single 2D texture or cube map (dimension {At(dds, 132)}, array size {At(dds, 140)})";
+                return false;
+            }
+
+            cube = (At(dds, 136) & Dx10MiscCube) != 0;
+            dataOffset = Dx10HeaderLength;
+        }
+        else
+        {
+            if ((caps2 & CapsVolume) != 0)
+            {
+                problem = "it is a 3D texture";
+                return false;
+            }
+
+            cube = (caps2 & CapsCubeMap) != 0;
+            if (cube && (caps2 & CapsAllCubeFaces) != CapsAllCubeFaces)
+            {
+                problem = "it is a cube map with missing faces";
+                return false;
+            }
+
+            format = LegacyFormat(pixelFormat);
+            dataOffset = LegacyHeaderLength;
+        }
+
+        if (format is 0 or > byte.MaxValue)
+        {
+            problem = format == 0 ? "its pixel format has no DXGI equivalent" : $"its DXGI format {format} does not fit a BA2 record";
+            return false;
+        }
+
+        description = new Description((int)width, (int)height, (int)mips, format, cube, dataOffset);
+        problem = "";
+        return true;
+    }
+
+    private static uint At(ReadOnlySpan<byte> dds, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(dds[offset..]);
+
+    // The inverse of LegacyPixelFormat, so what Build writes reads back as the format it was built for.
+    private static uint LegacyFormat(PixelFormat pixelFormat)
+    {
+        if (pixelFormat.Flags == PfFourCc)
+        {
+            var name = Encoding.ASCII.GetString(BitConverter.GetBytes(pixelFormat.FourCc));
+            if (FourCcAliases.TryGetValue(name, out var alias)) return alias;
+        }
+
+        for (uint format = 1; format <= 132; format++)
+        {
+            if (LegacyPixelFormat(format) is { } candidate && candidate == pixelFormat) return format;
+        }
+
+        return 0;
+    }
+
     // The header's pitch/linear-size word is 32 bits. Pitch() works in 64 bits so a larger value is seen here
     // instead of silently wrapping into a smaller, wrong one.
     private static uint PitchField(ulong value, bool linearSize, int width, int height) =>

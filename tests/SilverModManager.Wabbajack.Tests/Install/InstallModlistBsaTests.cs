@@ -180,24 +180,96 @@ public class InstallModlistBsaTests(ITestOutputHelper helper) : InstallTestBase<
         job.Progress.DroppedCount.Should().Be(0);
     }
 
-    [Fact]
-    public async Task ATextureArchiveThatNeedsATextureItCannotReEncodeIsSkippedWholeWithItsStateNamed()
+    /// <summary>A DDS with the legacy DXT1 header (128 bytes) and <paramref name="blocks"/> 8-byte blocks of recognisable pixel data.</summary>
+    private static byte[] Dxt1Dds(int width, int height, int mips, int blocks)
     {
-        var archive = await AddZip("a.zip", new() { ["t.dds"] = Bc1Dds(8) });
+        var bytes = new byte[128 + blocks * 8];
+        void Put(int at, uint value) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(at), value);
+        "DDS "u8.CopyTo(bytes);
+        Put(4, 124);
+        Put(8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000);
+        Put(12, (uint)height);
+        Put(16, (uint)width);
+        Put(20, (uint)(blocks * 8));
+        Put(24, 1);
+        Put(28, (uint)mips);
+        Put(76, 32);
+        Put(80, 0x4);
+        "DXT1"u8.CopyTo(bytes.AsSpan(84));
+        Put(108, 0x1000);
+        for (var i = 128; i < bytes.Length; i++) bytes[i] = (byte)(i * 7 + 3);
+        return bytes;
+    }
+
+    private static System.Text.Json.JsonElement Ba2TextureState(string path, int index, int size, int mips, int fullSize)
+        => System.Text.Json.JsonDocument.Parse($$"""
+            {"$type":"BA2DX10Entry","Index":{{index}},"Path":"{{path}}",
+             "Chunks":[{"Compressed":false,"Align":0,"EndMip":{{mips - 1}},"StartMip":0,"FullSz":{{fullSize}}}],
+             "PixelFormat":71,"NumMips":{{mips}},"Width":{{size}},"Height":{{size}},"ChunkHdrLen":24,"Unk8":0,"DirHash":0,"Extension":"dds\u0000","NameHash":0,"IsCubeMap":0,"TileMode":8}
+            """).RootElement;
+
+    private static System.Text.Json.JsonElement Ba2Dx10ArchiveState()
+        => System.Text.Json.JsonDocument.Parse("{\"$type\":\"BA2State, Compression.BSA\",\"HasNameTable\":true,\"Type\":1,\"HeaderMagic\":\"BTDX\",\"Version\":1}").RootElement;
+
+    [Fact]
+    public async Task ATextureArchiveWithATextureThatCannotBeReEncodedIsStillBuiltAndHoldsTheOriginalWithItsOwnFormatAndSize()
+    {
+        var good = Dxt1Dds(4, 4, 1, 1);
+        // The list records 4x4 for this entry, but the source texture is 8x8 with more mips, so the entry's recorded state cannot describe it.
+        var source = Bc1Dds(8);
+        var archive = await AddZip("a.zip", new() { ["good.dds"] = good, ["t.dds"] = source });
         var list = new ListBuilder();
         list.Archives.Add(archive);
+        list.Directives.Add(list.Member("TEMP_BSA_FILES/pack/textures/good.dds", archive, "good.dds", good));
         list.Directives.Add(UnwritableTexture("TEMP_BSA_FILES/pack/textures/t.dds", archive, "t.dds"));
-        var state = System.Text.Json.JsonDocument.Parse("{\"$type\":\"BA2State, Compression.BSA\",\"HasNameTable\":true,\"Type\":1,\"HeaderMagic\":\"BTDX\",\"Version\":1}").RootElement;
-        var texture = System.Text.Json.JsonDocument.Parse("{\"$type\":\"BA2DX10Entry\",\"Index\":0,\"Path\":\"textures/t.dds\",\"Chunks\":[],\"PixelFormat\":71,\"NumMips\":1,\"Width\":4,\"Height\":4,\"ChunkHdrLen\":24,\"Unk8\":0,\"DirHash\":0,\"Extension\":\"dds\",\"NameHash\":0,\"IsCubeMap\":0,\"TileMode\":8}").RootElement;
-        list.Directives.Add(new CreateBsa(P("mods/A/pack.ba2"), Xx64.From(1), 1, P("pack"), state, [texture]));
+        list.Directives.Add(new CreateBsa(P("mods/A/pack.ba2"), Xx64.From(1), 2, P("pack"), Ba2Dx10ArchiveState(),
+            [Ba2TextureState("textures/good.dds", 0, 4, 1, 8), Ba2TextureState("textures/t.dds", 1, 4, 1, 8)]));
         var loadout = await CreateLoadout();
 
-        var (_, group) = await Install(loadout, await AddModlist(list.ToList(), list.Blobs), Defaults);
+        var (job, group) = await Install(loadout, await AddModlist(list.ToList(), list.Blobs), Defaults);
 
-        var skip = SkipsOf(group).Should().ContainSingle().Subject;
-        skip.Kind.Should().Be(SkipKind.Transform);
-        skip.To.Should().Be("mods/A/pack.ba2");
-        skip.Reason.Should().Contain("textures/t.dds").And.Contain("BC6H_UF16").And.Contain(nameof(Ba2Dx10FileState));
+        var members = await MembersOf(await InstalledBytes(group, "A", "Game/Data/pack.ba2"));
+        members.Keys.Should().BeEquivalentTo(["textures/good.dds", "textures/t.dds"]);
+        members["textures/good.dds"].Should().Equal(good);
+        // Whatever header the archive gives it back, the entry is the source's own size and pixel data.
+        var extracted = members["textures/t.dds"];
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(extracted.AsSpan(16)).Should().Be(8);
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(extracted.AsSpan(12)).Should().Be(8);
+        extracted[DataStart(extracted)..].Should().Equal(source[DataStart(source)..]);
+        var kept = SkipsOf(group).Should().ContainSingle().Subject;
+        kept.Kind.Should().Be(SkipKind.KeptOriginal);
+        kept.To.Should().Be("mods/A/pack.ba2");
+        kept.Reason.Should().StartWith("kept the original 'textures/t.dds' because its format cannot be re-encoded to BC6H_UF16: ");
+        job.Progress.DroppedCount.Should().Be(0);
+    }
+
+    /// <summary>Where the pixel data starts in a DDS: after the 128-byte header and the 20-byte DX10 extension when there is one.</summary>
+    private static int DataStart(byte[] dds)
+        => "DX10"u8.SequenceEqual(dds.AsSpan(84, 4)) ? 148 : 128;
+
+    [Fact]
+    public async Task ATextureArchiveWithAnUnreadableTextureIsBuiltWithoutItAndOneRowNamesIt()
+    {
+        var good = Dxt1Dds(4, 4, 1, 1);
+        var garbage = Enumerable.Range(0, 300).Select(i => (byte)(i * 37 + 11)).ToArray();
+        var archive = await AddZip("a.zip", new() { ["good.dds"] = good, ["bad.dds"] = garbage });
+        var list = new ListBuilder();
+        list.Archives.Add(archive);
+        list.Directives.Add(list.Member("TEMP_BSA_FILES/pack/textures/good.dds", archive, "good.dds", good));
+        list.Directives.Add(new TransformedTexture(P("TEMP_BSA_FILES/pack/textures/bad.dds"), Xx64.From(1), 1, new ArchiveHashPath(archive.XxHash64, [P("bad.dds")]), new ImageState(4, 4, 1, "BC7_UNORM")));
+        list.Directives.Add(new CreateBsa(P("mods/A/pack.ba2"), Xx64.From(1), 2, P("pack"), Ba2Dx10ArchiveState(),
+            [Ba2TextureState("textures/good.dds", 0, 4, 1, 8), Ba2TextureState("textures/bad.dds", 1, 4, 1, 8)]));
+        var loadout = await CreateLoadout();
+
+        var (job, group) = await Install(loadout, await AddModlist(list.ToList(), list.Blobs), Defaults);
+
+        var members = await MembersOf(await InstalledBytes(group, "A", "Game/Data/pack.ba2"));
+        members.Keys.Should().BeEquivalentTo(["textures/good.dds"]);
+        members["textures/good.dds"].Should().Equal(good);
+        var row = SkipsOf(group).Should().ContainSingle().Subject;
+        row.To.Should().Be("mods/A/pack.ba2");
+        row.Reason.Should().Contain("'textures/bad.dds'").And.Contain("left out").And.NotContain("TEMP_BSA_FILES");
+        job.Progress.DroppedCount.Should().Be(0);
     }
 
     [Fact]

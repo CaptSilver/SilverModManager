@@ -7,6 +7,7 @@ using SilverModManager.Sdk.Diagnostics;
 using SilverModManager.Sdk.Hashes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Games.Bethesda.Archives;
 using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.LoadOrder;
 using SilverModManager.Abstractions.Games.Modlists;
@@ -269,6 +270,51 @@ public sealed partial class InstallModlistJob
         };
     }
 
+    /// <summary>
+    /// A texture of a BA2 is stored under an entry that records its size and format, so bytes that are not what the entry
+    /// records (an original kept because it could not be re-encoded) go under an entry made from their own header.
+    /// Says so in <paramref name="notes"/> and the log. Bytes that cannot be described at all are left out of the archive.
+    /// </summary>
+    /// <returns>False when the member's bytes are not a texture a BA2 entry can hold, so it has to be left out of the archive.</returns>
+    private async Task<bool> NoteTextureFit(CreateBsa bsa, RelativePath path, Ba2Dx10FileState recorded, TemporaryPath temporary, List<string> notes, CancellationToken cancellationToken)
+    {
+        Ba2TextureFit fit;
+        var bytes = temporary.Path.Read();
+        try
+        {
+            fit = await Ba2TextureFit.Fit(recorded, bytes, cancellationToken);
+        }
+        catch (BethesdaArchiveException unusable)
+        {
+            await bytes.DisposeAsync();
+            var reason = $"'{path}' was left out of the archive: {unusable.Message}";
+            Logger.LogWarning("Leaving '{Member}' out of the archive '{Archive}': {Reason}", path, bsa.To, unusable.Message);
+            notes.Clear();
+            notes.Add(reason);
+            return false;
+        }
+        catch
+        {
+            await bytes.DisposeAsync();
+            throw;
+        }
+
+        await using (fit)
+        {
+            if (fit.AsRecorded)
+            {
+                foreach (var note in notes) Logger.LogWarning("In the archive '{Archive}': {Note}", bsa.To, note);
+                return true;
+            }
+
+            // The member is stored as it is, so the entry has to describe it; the kept-original note already says why it is not the recorded texture.
+            if (notes.Count == 0) notes.Add($"stored '{path}' with its own size and format because {fit.Difference}");
+            foreach (var note in notes)
+                Logger.LogWarning("In the archive '{Archive}': {Note} (stored with its own size and format: {Difference})", bsa.To, note, fit.Difference);
+            return true;
+        }
+    }
+
     private async Task BuildArchive(Checked check, WriteState state, ExtrasFolder extras, CreateBsa bsa, string? group, Stream output, List<string> notes, CancellationToken cancellationToken)
     {
         var inputs = check.BsaInputs.GetValueOrDefault(Fold(bsa.TempId)) ?? new Dictionary<string, Placement>();
@@ -287,19 +333,29 @@ public sealed partial class InstallModlistJob
                     throw new DirectiveSkipped(SkipKind.MemberNotFound, $"the archive '{bsa.To}' needs '{path}', which no directive writes");
 
                 var member = input.Directive is FromArchive from ? await ResolveMember(rows, from, cancellationToken) : null;
-                TemporaryPath temporary;
-                // A BA2 texture's state records its size, mips and format, so an original that was not re-encoded would not match it.
-                var canKeepOriginal = fileState is not Ba2Dx10FileState;
-                try
+                var memberNotes = new List<string>();
+                var temporary = await Writer.WriteTemporary(file => WriteBytes(check, extras, input, member, file, Workers, keepOriginalIfUnsupported: true, memberNotes, cancellationToken, named: path));
+                var storable = true;
+                if (fileState is Ba2Dx10FileState texture)
                 {
-                    temporary = await Writer.WriteTemporary(file => WriteBytes(check, extras, input, member, file, Workers, canKeepOriginal, notes, cancellationToken, named: path));
+                    try
+                    {
+                        storable = await NoteTextureFit(bsa, path, texture, temporary, memberNotes, cancellationToken);
+                    }
+                    catch
+                    {
+                        await temporary.DisposeAsync();
+                        throw;
+                    }
                 }
-                catch (UnsupportedTextureFormatException unsupported)
+
+                notes.AddRange(memberNotes);
+                if (!storable)
                 {
-                    // The member's own path says which texture failed; the input's directive path is a temp folder name.
-                    var format = input.Directive is TransformedTexture texture ? texture.Image.Format : "unknown";
-                    throw new DirectiveSkipped(SkipKind.Transform, $"the archive '{bsa.To}' could not be built: the texture '{path}' in it could not be re-encoded to {format} and its {nameof(Ba2Dx10FileState)} records the size and format, so the original cannot stand in: {unsupported.Message}");
+                    await temporary.DisposeAsync();
+                    throw new LeaveOutOfArchiveException();
                 }
+
                 spilled.Add(temporary);
                 return new NotifyingStream(temporary.Path.Read(), () =>
                 {

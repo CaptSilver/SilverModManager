@@ -60,9 +60,34 @@ public sealed class DirectiveTransforms(TemporaryFileManager temporaryFiles, Dds
             foreach (var element in fileStates)
             {
                 var fileState = ArchiveStateJson.ParseFileState(element);
-                await using var input = await openInput(fileState.Path, fileState);
+                Stream opened;
+                try
+                {
+                    opened = await openInput(fileState.Path, fileState);
+                }
+                catch (LeaveOutOfArchiveException)
+                {
+                    continue;
+                }
+
+                // A texture other than the one the entry records is stored under an entry that describes it.
+                Ba2TextureFit? texture = null;
+                if (fileState is Ba2Dx10FileState recorded)
+                {
+                    try
+                    {
+                        texture = await Ba2TextureFit.Fit(recorded, opened, cancellationToken);
+                    }
+                    catch
+                    {
+                        await opened.DisposeAsync();
+                        throw;
+                    }
+                }
+
+                await using var input = texture?.Data ?? opened;
                 using var hashing = new Xx64HashingStream(input);
-                await builder.AddFile(fileState, hashing, cancellationToken);
+                await builder.AddFile(texture?.State ?? fileState, hashing, cancellationToken);
                 written[BuiltArchiveCheck.Fold(fileState.Path.ToString())] = hashing.Hash;
             }
 

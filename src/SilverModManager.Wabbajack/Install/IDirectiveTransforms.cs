@@ -21,7 +21,9 @@ public interface IDirectiveTransforms
 
     /// <summary>
     /// <paramref name="openInput"/> gets the parsed state of the file it opens next to its path, so the caller can treat
-    /// a kind of archive entry differently from another.
+    /// a kind of archive entry differently from another. It throws <see cref="LeaveOutOfArchiveException"/> to have that
+    /// file left out of the archive, which is then built from the rest. A texture it returns is stored under an entry that
+    /// describes it, which is not the parsed one when the parsed one records another size or format.
     /// </summary>
     Task BuildBsa(JsonElement state, JsonElement[] fileStates, Func<RelativePath, FileState, Task<Stream>> openInput, Stream output, CancellationToken cancellationToken);
 }
@@ -34,3 +36,9 @@ public sealed class ArchiveMismatchException(string entry, string problem) : Exc
 {
     public string Entry { get; } = entry;
 }
+
+/// <summary>
+/// Thrown by the opener of an archive's input to have that one file left out of the archive. The caller has already said
+/// why; the archive is built from the files that remain.
+/// </summary>
+public sealed class LeaveOutOfArchiveException() : Exception("the file was left out of the archive");
