@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Abstractions.NexusWebApi.DTOs;
 using SilverModManager.Abstractions.NexusWebApi.Types;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.ModUpdates;
@@ -17,10 +18,13 @@ namespace SilverModManager.Networking.NexusWebApi;
 /// </summary>
 public static class RunUpdateCheck
 {
+    // Each page costs two GraphQL requests; this many pages in flight keeps a burst small enough for the limiter's reserve to hold.
+    private const int MaxConcurrentPages = 4;
+
     /// <summary>
     /// Identifies all mod pages whose information needs refreshed.
     /// </summary>
-    public static async Task<PerFeedCacheUpdaterResult<PageMetadataMixin>> CheckForModPagesWhichNeedUpdating(IDb db, INexusApiClient apiClient, IGameDomainToGameIdMappingCache mappingCache)
+    public static async Task<PerFeedCacheUpdaterResult<PageMetadataMixin>> CheckForModPagesWhichNeedUpdating(IDb db, INexusApiClient apiClient, IGameDomainToGameIdMappingCache mappingCache, CancellationToken cancellationToken = default)
     {
         // Extract all GameDomain(s)
         var modPages = PageMetadataMixin.EnumerateDatabaseEntries(db).ToArray();
@@ -36,7 +40,16 @@ public static class RunUpdateCheck
         {
             // Note (sewer): We need to update to V2 stat.
             var gameDomain = mappingCache[gameId].Value;
-            var modUpdates = await apiClient.ModUpdatesAsync(gameDomain, PastTime.Month);
+            Response<ModUpdate[]> modUpdates;
+            try
+            {
+                modUpdates = await apiClient.ModUpdatesAsync(gameDomain, PastTime.Month, cancellationToken);
+            }
+            catch (NexusRateLimitedException)
+            {
+                // The games fetched so far stay in the result; the rest are asked about on the next check.
+                return updater.BuildFlattened(v1Timespan).WithResultStatus(CacheUpdaterResultStatus.RateLimited);
+            }
             var updateResults = ModFeedItemUpdateMixin.FromUpdateResults(modUpdates.Data, gameId);
             updater.Update(updateResults);
         }
@@ -47,13 +60,19 @@ public static class RunUpdateCheck
     /// <summary>
     /// Updates the metadata for mod pages returned from the <see cref="CheckForModPagesWhichNeedUpdating"/> API call.
     /// </summary>
-    public static async Task UpdateModFilesForOutdatedPages(
+    /// <param name="rateLimiter">When it reports background requests blocked, no further page is started.</param>
+    /// <returns>
+    /// True when the run stopped because Nexus Mods is limiting requests. The pages that finished are kept, the others
+    /// are not stamped and stay due for the next check.
+    /// </returns>
+    public static async Task<bool> UpdateModFilesForOutdatedPages(
         IDb db,
         ITransaction tx,
         ILogger logger,
         IGraphQlClient graphQlClient,
         PerFeedCacheUpdaterResult<PageMetadataMixin> result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NexusRateLimiter? rateLimiter = null)
     {
         // Note(sewer): Undetermined items may be removed items from the site; or
         // caused by programmer error, so we should log these whenever possible,
@@ -64,16 +83,17 @@ public static class RunUpdateCheck
         // (UpdateModPage) that can be in transit at any time. i.e., We will process max
         // 'semaphoreCount' requests at a time. The number specified in the constructor
         // is the maximum number of requests that can be in transit at any given time.
-        // It is completely arbitrary and can be safely changed. If the API ever adds 
-        // rate limits, this may need tweaking.
+        // The limiter stops new pages once the Nexus budget is down to its reserve, so this
+        // only bounds how much a burst can overshoot that check.
         //
         // When this code is important is if the user doesn't use the App for a long time,
         // i.e. past the cache expiry time. Currently, that's 28 days. Past that point,
         // when checking for an update, all the mod pages will need refreshing; 
         // which will kick in this rate limiter. Otherwise, outside of that, concurrent
         // requests here are very unlikely.
-        using var semaphore = new SemaphoreSlim(16);
+        using var semaphore = new SemaphoreSlim(MaxConcurrentPages);
         var tasks = new List<Task>();
+        var stoppedByRateLimit = false;
 
         // Helper function to process a single mixin with error handling
         async Task ProcessMixin(SemaphoreSlim sema, PageMetadataMixin mixin, bool isUndetermined)
@@ -82,6 +102,12 @@ public static class RunUpdateCheck
             try
             {
                 isTaken = await sema.WaitAsync(Timeout.Infinite, cancellationToken);
+                if (rateLimiter?.BackgroundBlocked == true)
+                {
+                    stoppedByRateLimit = true;
+                    return;
+                }
+
                 await UpdateModPage(db, tx,
                     logger,
                     graphQlClient,
@@ -94,6 +120,11 @@ public static class RunUpdateCheck
                 // The caller commits the shared transaction once this returns, so a cancelled refresh must
                 // surface; swallowing it would commit pages whose file lists were never brought up to date.
                 throw;
+            }
+            catch (Exception e) when (e is NexusRateLimitedException || e.InnerException is NexusRateLimitedException)
+            {
+                // Not a failure of this page: Nexus asked to be left alone, and the page stays due.
+                stoppedByRateLimit = true;
             }
             catch (Exception e)
             {
@@ -129,6 +160,7 @@ public static class RunUpdateCheck
 
         // Wait for all tasks to complete
         await Task.WhenAll(tasks);
+        return stoppedByRateLimit;
     }
 
     private static async Task UpdateModPage(

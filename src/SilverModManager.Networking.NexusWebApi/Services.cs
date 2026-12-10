@@ -90,6 +90,8 @@ public static class Services
             .AddSingleton<IAdultContentSetting, SettingsAdultContentSetting>()
             .AddNexusApiVerbs();
 
+        collection.AddSingleton<NexusRateLimiter>();
+        collection.AddTransient<NexusRateLimitHandler>();
         collection.AddTransient<NexusAuthHandler>();
         collection
             .AddNexusGraphQLClient()
@@ -100,7 +102,10 @@ public static class Services
 
                 httpClient.DefaultRequestHeaders.Add(BaseHttpMessageFactory.HeaderApplicationName, ApplicationConstants.UserAgent.ApplicationName);
                 httpClient.DefaultRequestHeaders.Add(BaseHttpMessageFactory.HeaderApplicationVersion, ApplicationConstants.UserAgent.ApplicationVersion);
-            }, clientBuilder => clientBuilder.AddHttpMessageHandler<NexusAuthHandler>());
+            }, clientBuilder => clientBuilder
+                // Outside the auth handler: a resent request is re-authenticated, and a refused one never costs a token refresh.
+                .AddHttpMessageHandler<NexusRateLimitHandler>()
+                .AddHttpMessageHandler<NexusAuthHandler>());
 
         return collection;
     }

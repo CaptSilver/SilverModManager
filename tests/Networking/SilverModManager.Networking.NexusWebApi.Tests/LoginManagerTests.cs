@@ -88,7 +88,7 @@ public class LoginManagerTests : IAsyncLifetime
 
         var oauth = AuthTestSupport.CreateOAuth(_jobMonitor, new MockHttpMessageHandler(), oauthClientId);
         var router = AuthTestSupport.CreateRouter(cache, oauth);
-        var apiClient = new NexusApiClient(NullLogger<NexusApiClient>.Instance, router, new HttpClient(rest), Substitute.For<IGraphQlClient>());
+        var apiClient = new NexusApiClient(NullLogger<NexusApiClient>.Instance, router, new HttpClient(rest), Substitute.For<IGraphQlClient>(), new NexusRateLimiter(TimeProvider.System, NullLogger<NexusRateLimiter>.Instance));
         var loginManager = new LoginManager(conn ?? _conn, apiClient, router, oauth, cache, prompt ?? Substitute.For<IApiKeyPrompt>(), _time, _managerLog);
         _disposables.Add(loginManager);
         return loginManager;

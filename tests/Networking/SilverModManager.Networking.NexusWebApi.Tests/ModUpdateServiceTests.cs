@@ -55,7 +55,8 @@ public class ModUpdateServiceTests : ACyberpunkIsolatedGameTest<ModUpdateService
             ServiceProvider.GetRequiredService<IGraphQlClient>(),
             _timeProvider,
             _filterService,
-            ServiceProvider.GetRequiredService<ILoginManager>());
+            ServiceProvider.GetRequiredService<ILoginManager>(),
+            ServiceProvider.GetRequiredService<NexusRateLimiter>());
     }
 
     [Fact]
@@ -783,7 +784,8 @@ public class ModUpdateServicePerGameTests(IConnection connection)
         Substitute.For<IGraphQlClient>(),
         TimeProvider.System,
         new ModUpdateFilterService(connection),
-        Substitute.For<ILoginManager>());
+        Substitute.For<ILoginManager>(),
+        new NexusRateLimiter(TimeProvider.System, NullLogger<NexusRateLimiter>.Instance));
 
     /// <summary>
     /// A mod page holding, for each destination given, one old file in the library for that destination and a newer

@@ -58,6 +58,18 @@ public class PerFeedCacheUpdaterResult<TUpdateableItem> where TUpdateableItem : 
     public bool IsEmpty() => OutOfDateItems.Count == 0 && UpToDateItems.Count == 0 && UndeterminedItems.Count == 0;
     
     /// <summary>
+    /// The same items under a different status, for a run that stopped part-way and still has results worth keeping.
+    /// The item lists are shared with this result, not copied.
+    /// </summary>
+    public PerFeedCacheUpdaterResult<TUpdateableItem> WithResultStatus(CacheUpdaterResultStatus status) => new()
+    {
+        OutOfDateItems = OutOfDateItems,
+        UpToDateItems = UpToDateItems,
+        UndeterminedItems = UndeterminedItems,
+        ResultStatus = status,
+    };
+
+    /// <summary>
     /// Creates a new object with a pre-set status. This is useful if you want to
     /// fail the operation.
     /// </summary>
@@ -90,8 +102,7 @@ public enum CacheUpdaterResultStatus
     /// The result of this method call may contain a partial result, with the
     /// info obtained from before the call was rate limited.
     /// </summary>
-    // ReSharper disable once UnusedMember.Global
-    RateLimited, // Placeholder.
+    RateLimited,
     
     /// <summary>
     /// We didn't obtain this information because the user is not logged in.

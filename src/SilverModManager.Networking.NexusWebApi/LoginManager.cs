@@ -311,6 +311,12 @@ public sealed class LoginManager : IDisposable, ILoginManager
                 // Cancellation requested, exit gracefully
                 return;
             }
+            catch (NexusRateLimitedException ex)
+            {
+                // Asking again straight away only feeds the limit that just refused us.
+                _logger.LogWarning("Nexus Mods is limiting requests; not refreshing the account now ({Message})", ex.Message);
+                return;
+            }
             catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 // A definite answer, not a transient failure; asking again only adds traffic.

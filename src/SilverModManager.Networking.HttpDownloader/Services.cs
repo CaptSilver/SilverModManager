@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http.Resilience;
+using SilverModManager.Abstractions.HttpDownloads;
 using SilverModManager.Sdk;
 using SilverModManager.Sdk.Settings;
 using Polly;
@@ -67,6 +68,20 @@ public static class Services
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
     }
 
+    /// <summary>
+    /// Whether the shared client resends a request after this outcome. A request flagged with
+    /// <see cref="HttpRequestFlags.NoRetryOnTooManyRequests"/> is not resent after a 429; the flagging caller waits and
+    /// retries on its own terms.
+    /// </summary>
+    internal static bool ShouldRetry(Outcome<HttpResponseMessage> outcome)
+    {
+        if (!HttpClientResiliencePredicates.IsTransient(outcome) || HttpDownloadJob.HasConnectTimeout(outcome.Exception))
+            return false;
+
+        return !(outcome.Result is { StatusCode: HttpStatusCode.TooManyRequests, RequestMessage: { } request }
+                 && request.Options.TryGetValue(HttpRequestFlags.NoRetryOnTooManyRequests, out var flagged) && flagged);
+    }
+
     private static HttpClient BuildClient()
     {
         var pipeline = new ResiliencePipelineBuilder<HttpResponseMessage>()
@@ -78,9 +93,7 @@ public static class Services
                 UseJitter = true,
                 // A host that doesn't connect within the timeout won't on the next try either; retrying would only
                 // multiply the wait. Everything else transient keeps the default handling.
-                ShouldHandle = args => ValueTask.FromResult(
-                    HttpClientResiliencePredicates.IsTransient(args.Outcome) && !HttpDownloadJob.HasConnectTimeout(args.Outcome.Exception)
-                ),
+                ShouldHandle = args => ValueTask.FromResult(ShouldRetry(args.Outcome)),
             })
             .Build();
 

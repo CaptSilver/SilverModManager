@@ -5,6 +5,8 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Networking.ModUpdates;
+using SilverModManager.Networking.ModUpdates.Mixins;
 using SilverModManager.Networking.NexusWebApi;
 using SilverModManager.Library.Tests.DownloadsService;
 using SilverModManager.Library.Tests.Lock;
@@ -170,12 +172,27 @@ public class CheckUpdatesTests(IConnection connection)
     public async Task NexusCheckUpdates_ChecksModPagesAndNotifiesWhateverForceIs(bool force)
     {
         var service = Substitute.For<IModUpdateService>();
+        service.CheckAndUpdateModPages(Arg.Any<CancellationToken>(), Arg.Any<bool>(), Arg.Any<bool>())
+            .Returns(new PerFeedCacheUpdaterResult<PageMetadataMixin>());
         var source = NexusModSources.Create(connection, service);
         using var cts = new CancellationTokenSource();
 
         await source.CheckUpdates(Substitute.For<IGameData>(), force, cts.Token);
 
         await service.Received(1).CheckAndUpdateModPages(cts.Token, true, true);
+    }
+
+    [Fact]
+    public async Task NexusCheckUpdates_RateLimitedResult_IsReportedWithoutThrowing()
+    {
+        var service = Substitute.For<IModUpdateService>();
+        service.CheckAndUpdateModPages(Arg.Any<CancellationToken>(), Arg.Any<bool>(), Arg.Any<bool>())
+            .Returns(PerFeedCacheUpdaterResult<PageMetadataMixin>.WithStatus(CacheUpdaterResultStatus.RateLimited));
+        var source = NexusModSources.Create(connection, service);
+
+        var act = async () => await source.CheckUpdates(Substitute.For<IGameData>(), false, CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
     }
 
     public class Startup

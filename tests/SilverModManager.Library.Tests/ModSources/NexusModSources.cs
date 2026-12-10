@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.NexusWebApi;
@@ -34,6 +35,7 @@ internal static class NexusModSources
             connection,
             settings,
             os ?? Substitute.For<IOSInterop>(),
-            filters ?? Substitute.For<IModUpdateFilterService>());
+            filters ?? Substitute.For<IModUpdateFilterService>(),
+            NullLogger<NexusModSource>.Instance);
     }
 }

@@ -1,9 +1,11 @@
 using System.Reactive.Linq;
 using DynamicData.Kernel;
+using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
+using SilverModManager.Networking.ModUpdates;
 using SilverModManager.Networking.NexusWebApi;
 using SilverModManager.Networking.NexusWebApi.UpdateFilters;
 using SilverModManager.Sdk.Games;
@@ -26,7 +28,8 @@ internal sealed class NexusModSource(
     IConnection connection,
     ISettingsManager settingsManager,
     IOSInterop osInterop,
-    IModUpdateFilterService filterService) : IModSource
+    IModUpdateFilterService filterService,
+    ILogger<NexusModSource> logger) : IModSource
 {
     public string DisplayName => "Nexus Mods";
 
@@ -47,7 +50,11 @@ internal sealed class NexusModSource(
 
     // The Nexus check is global, not per game, and throttles itself, so neither game nor force changes what runs.
     public async Task CheckUpdates(IGameData game, bool force, CancellationToken cancellationToken)
-        => await modUpdateService.CheckAndUpdateModPages(cancellationToken, notify: true);
+    {
+        var result = await modUpdateService.CheckAndUpdateModPages(cancellationToken, notify: true);
+        if (result.ResultStatus == CacheUpdaterResultStatus.RateLimited)
+            logger.LogWarning("Nexus Mods is limiting requests, so only part of the Nexus update check ran; the rest follows on the next check");
+    }
 
     public IObservable<Optional<ModUpdate>> ObserveUpdate(LibraryItem.ReadOnly item)
     {

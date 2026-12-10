@@ -20,7 +20,7 @@ public class NexusApiClientResponseTests
         handler.SendMock(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) }));
 
-        return new NexusApiClient(NullLogger<NexusApiClient>.Instance, factory, new HttpClient(handler), Substitute.For<IGraphQlClient>());
+        return new NexusApiClient(NullLogger<NexusApiClient>.Instance, factory, new HttpClient(handler), Substitute.For<IGraphQlClient>(), new NexusRateLimiter(TimeProvider.System, NullLogger<NexusRateLimiter>.Instance));
     }
 
     [Fact]

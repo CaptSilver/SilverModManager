@@ -30,6 +30,7 @@ public class ModUpdateService : IModUpdateService, IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly IModUpdateFilterService _filterService;
     private readonly ILoginManager _loginManager;
+    private readonly NexusRateLimiter _rateLimiter;
     
     // Use SourceCache to maintain latest values per key
     private readonly SourceCache<KeyValuePair<NexusModsFileMetadataId, ModUpdateOnPage>, EntityId> _newestModVersionCache = new (static kv => kv.Key);
@@ -47,7 +48,8 @@ public class ModUpdateService : IModUpdateService, IDisposable
         IGraphQlClient graphQlClient,
         TimeProvider timeProvider,
         IModUpdateFilterService filterService,
-        ILoginManager loginManager)
+        ILoginManager loginManager,
+        NexusRateLimiter rateLimiter)
     {
         _connection = connection;
         _nexusApiClient = nexusApiClient;
@@ -56,6 +58,7 @@ public class ModUpdateService : IModUpdateService, IDisposable
         _timeProvider = timeProvider;
         _graphQlClient = graphQlClient;
         _loginManager = loginManager;
+        _rateLimiter = rateLimiter;
 
         // Note(sewer): Technically speaking, the user can supply a custom filter that is not attached
         // to `IgnoreFileUpdate` (IModUpdateFilterService) when calling APIs such as 
@@ -156,30 +159,41 @@ public class ModUpdateService : IModUpdateService, IDisposable
         
         _lastUpdateCheckTime = _timeProvider.GetUtcNow();
 
+        // Everything this check asks Nexus is background traffic: it yields to what a user is waiting on.
+        using var _ = _rateLimiter.BackgroundScope();
+
         // Identify all mod pages needing a refresh
         var updateCheckResult = await RunUpdateCheck.CheckForModPagesWhichNeedUpdating(
             _connection.Db, 
             _nexusApiClient, 
-            _gameIdMappingCache);
-        
+            _gameIdMappingCache,
+            token);
+
+        var rateLimited = updateCheckResult.ResultStatus == CacheUpdaterResultStatus.RateLimited;
+
         // Fetch the data from the Nexus servers if at least a single item needs updating.
-        if (updateCheckResult.AnyItemNeedsUpdate())
+        if (!rateLimited && updateCheckResult.AnyItemNeedsUpdate())
         {
             using var tx = _connection.BeginTransaction();
-            await RunUpdateCheck.UpdateModFilesForOutdatedPages(
+            rateLimited = await RunUpdateCheck.UpdateModFilesForOutdatedPages(
                 _connection.Db,
                 tx,
                 _logger,
                 _graphQlClient,
                 updateCheckResult,
-                token);
+                token,
+                _rateLimiter);
+            // Pages that finished keep their data; the ones skipped were not stamped and stay due.
             await tx.Commit();
         }
+
+        if (rateLimited)
+            _logger.LogWarning("Nexus Mods is limiting requests; the update check stopped early and continues on the next check");
         
         if (notify)
             NotifyForUpdates();
 
-        return updateCheckResult;
+        return rateLimited ? updateCheckResult.WithResultStatus(CacheUpdaterResultStatus.RateLimited) : updateCheckResult;
     }
 
     /// <inheritdoc />

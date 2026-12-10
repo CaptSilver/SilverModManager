@@ -1,7 +1,9 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Abstractions.HttpDownloads;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.DTOs;
 using SilverModManager.Abstractions.NexusWebApi.DTOs.Interfaces;
@@ -20,6 +22,7 @@ public class NexusApiClient : INexusApiClient
     private readonly IHttpMessageFactory _factory;
     private readonly HttpClient _httpClient;
     private readonly IGraphQlClient _graphQlClient;
+    private readonly NexusRateLimiter _rateLimiter;
 
     /// <summary>
     /// Constructor.
@@ -28,12 +31,14 @@ public class NexusApiClient : INexusApiClient
         ILogger<NexusApiClient> logger,
         IHttpMessageFactory factory,
         HttpClient httpClient,
-        IGraphQlClient graphQlClient)
+        IGraphQlClient graphQlClient,
+        NexusRateLimiter rateLimiter)
     {
         _logger = logger;
         _factory = factory;
         _httpClient = httpClient;
         _graphQlClient = graphQlClient;
+        _rateLimiter = rateLimiter;
     }
 
     /// <summary>
@@ -176,7 +181,20 @@ public class NexusApiClient : INexusApiClient
     private async Task<Response<T>> SendAsync<T>(HttpRequestMessage message, JsonTypeInfo<T> typeInfo,
         CancellationToken token = default)
     {
-        using var response = await _httpClient.SendAsync(message, token);
+        // The limiter is the only place a Nexus 429 is retried.
+        message.Options.Set(HttpRequestFlags.NoRetryOnTooManyRequests, true);
+
+        var sent = false;
+        using var response = await _rateLimiter.SendAsync(message, (original, ct) =>
+        {
+            // HttpClient refuses to send one message twice, so the limiter's second attempt goes out as a copy.
+            var outgoing = sent ? CopyOf(original) : original;
+            sent = true;
+            return _httpClient.SendAsync(outgoing, ct);
+        }, token);
+
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new NexusRateLimitedException(_rateLimiter.RetryDelayOf(response));
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException(response.ReasonPhrase, null, response.StatusCode);
 
@@ -197,6 +215,18 @@ public class NexusApiClient : INexusApiClient
             Metadata = ParseHeaders(response),
             StatusCode = response.StatusCode,
         };
+    }
+
+    internal static HttpRequestMessage CopyOf(HttpRequestMessage original)
+    {
+        var copy = new HttpRequestMessage(original.Method, original.RequestUri) { Version = original.Version, VersionPolicy = original.VersionPolicy };
+        foreach (var header in original.Headers)
+            copy.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        foreach (var option in original.Options)
+            copy.Options.TryAdd(option.Key, option.Value);
+        // Shared, not cloned: the first send is over before the copy goes out, and the body must not be dropped.
+        copy.Content = original.Content;
+        return copy;
     }
 
     private ResponseMetadata ParseHeaders(HttpResponseMessage result)
