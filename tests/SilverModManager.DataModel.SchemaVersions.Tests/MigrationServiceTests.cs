@@ -31,6 +31,7 @@ public class MigrationServiceTests
 
         migrations.CurrentVersion.Should().Be(0);
         migrations.HasPendingMigrations.Should().BeTrue();
+        migrations.WouldChangeAnExistingDatabase.Should().BeFalse("a database no build has set up yet holds nothing a backup could protect");
     }
 
     [Fact]
@@ -43,6 +44,7 @@ public class MigrationServiceTests
 
         migrations.CurrentVersion.Should().Be(provider.GetServices<MigrationDefinition>().Max(m => m.Id).Value);
         migrations.HasPendingMigrations.Should().BeFalse();
+        migrations.WouldChangeAnExistingDatabase.Should().BeFalse();
     }
 
     [Fact]
@@ -58,5 +60,6 @@ public class MigrationServiceTests
         var migrations = new MigrationService(NullLogger<MigrationService>.Instance, provider.GetRequiredService<IConnection>(), provider, definitions);
 
         migrations.HasPendingMigrations.Should().BeTrue();
+        migrations.WouldChangeAnExistingDatabase.Should().BeTrue();
     }
 }

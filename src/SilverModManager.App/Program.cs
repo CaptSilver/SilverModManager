@@ -185,7 +185,7 @@ public class Program
         {
             // The copy has to be taken before the migrations: afterwards it would hold the already-changed database,
             // and a failed or unwanted update could not be undone from it.
-            if (migration.HasPendingMigrations) BackUpBeforeMigrating(services);
+            if (migration.WouldChangeAnExistingDatabase) BackUpBeforeMigrating(services);
 
             // Run the migrations. GetResult rather than Wait, so a failure reaches the startup's report unwrapped.
             migration.MigrateAll().GetAwaiter().GetResult();

@@ -46,6 +46,12 @@ public class MigrationService
     /// </summary>
     public bool HasPendingMigrations => _migrations.Any(m => m.Id > CurrentVersion);
 
+    /// <summary>
+    /// True when <see cref="MigrateAll"/> would change a database an earlier build set up. A database with no recorded
+    /// version has never been set up, so the migrations that fill it in change nothing a backup could protect.
+    /// </summary>
+    public bool WouldChangeAnExistingDatabase => CurrentVersion != 0 && HasPendingMigrations;
+
     public async Task<IDb> InitialSetup()
     {
         var currentVersion = GetCurrentMigrationId(_connection.Db);
