@@ -19,6 +19,7 @@ public sealed class McpToolListTests : IAsyncDisposable
         Tools(readOnly: false).Select(t => t.Name).Should().BeEquivalentTo(
             "app_status", "app_log_errors", "loadouts_list", "loadout_merge_report", "loadout_vanilla_list", "loadout_heal_plan", "doctor", "games_list", "loadout_health_check", "settings_list", "settings_get", "settings_set", "loadout_apply", "game_launch",
             "wabbajack_list", "wabbajack_status", "wabbajack_download", "wabbajack_cancel",
+            "database_backup", "database_backups",
             "loadout_revisions", "loadout_priority_list", "loadout_plugins_list",
             "loadout_group_enable", "loadout_group_disable", "loadout_group_priority_set", "loadout_plugins_set", "loadout_plugins_sort", "loadout_revert",
             "loadout_ini_list", "loadout_ini_show", "loadout_ini_set", "loadout_ini_unset", "loadout_ini_replace",
@@ -33,8 +34,8 @@ public sealed class McpToolListTests : IAsyncDisposable
         var names = Tools(readOnly: true).Select(t => t.Name).ToList();
 
         names.Should().NotContain("loadout_apply").And.NotContain("game_launch").And.NotContain("settings_set")
-            .And.NotContain("wabbajack_download").And.NotContain("wabbajack_cancel");
-        names.Should().Contain(["wabbajack_list", "wabbajack_status"]);
+            .And.NotContain("wabbajack_download").And.NotContain("wabbajack_cancel").And.NotContain("database_backup");
+        names.Should().Contain(["wabbajack_list", "wabbajack_status", "database_backups"]);
         names.Should().Contain(["loadout_revisions", "loadout_priority_list", "loadout_plugins_list"]);
         Tools(readOnly: true).Should().OnlyContain(t => t.ReadOnly);
     }
@@ -60,7 +61,7 @@ public sealed class McpToolListTests : IAsyncDisposable
         var all = Tools(readOnly: false);
 
         all.Where(t => !t.ReadOnly).Select(t => t.Name).Should().BeEquivalentTo(
-            "settings_set", "loadout_apply", "game_launch", "wabbajack_download", "wabbajack_cancel",
+            "settings_set", "loadout_apply", "game_launch", "wabbajack_download", "wabbajack_cancel", "database_backup",
             "loadout_group_enable", "loadout_group_disable", "loadout_group_priority_set", "loadout_plugins_set", "loadout_plugins_sort", "loadout_revert",
             "loadout_ini_set", "loadout_ini_unset", "loadout_ini_replace", "loadout_diagnostic_fix", "loadout_diagnostic_clear", "nexus_install", "fromsoft_merge_choice_set", "fromsoft_merge_choice_clear");
     }

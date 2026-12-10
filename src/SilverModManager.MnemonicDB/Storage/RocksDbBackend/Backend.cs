@@ -23,6 +23,7 @@ public class Backend : IStoreBackend
     private Env? _env;
     private IntPtr _sliceTransform;
     private volatile bool _disposed;
+    private bool _inMemory;
     private DbOptions? _options;
     private BlockBasedTableOptions? _tableOptions;
 
@@ -159,7 +160,8 @@ public class Backend : IStoreBackend
 
         _sliceTransform = NativePrefixExtractor.MakeSliceTransform();
         
-        if (settings.IsInMemory)
+        _inMemory = settings.IsInMemory;
+        if (_inMemory)
             _env = Env.CreateMemEnv();
         else
             _env = Env.CreateDefaultEnv();
@@ -227,6 +229,41 @@ public class Backend : IStoreBackend
             var capacity = Property(db, "rocksdb.block-cache-capacity");
             return new RocksDbMemoryReport(memTables, readers, usage, pinned, capacity, memTables + readers + usage);
         }
+    }
+
+    /// <summary>
+    /// Writes a consistent copy of the open database into <paramref name="directory"/>, which must not exist yet.
+    /// RocksDB hard-links the immutable table files when the folder is on the same filesystem and copies the rest, so
+    /// writes in progress neither block nor leak into the copy: it holds whole transactions, up to some point.
+    /// </summary>
+    public void Checkpoint(AbsolutePath directory)
+    {
+        if (_inMemory) throw new InvalidOperationException("A database held in memory has no files to checkpoint.");
+
+        using var _ = BeginUse();
+        if (Db is not { } db || _dbClosed) throw new ObjectDisposedException(nameof(Backend));
+        using var checkpoint = db.Checkpoint();
+        checkpoint.Save(directory.ToString());
+    }
+
+    /// <summary>
+    /// Throws unless <paramref name="directory"/> holds a database that opens read-only through the same comparator
+    /// and prefix extractor the live one uses, and has data in it. A plain RocksDB open would refuse the comparator.
+    /// </summary>
+    public static void VerifyCheckpoint(AbsolutePath directory)
+    {
+        var folder = directory.ToString();
+        if (!System.IO.File.Exists(System.IO.Path.Combine(folder, "CURRENT")) ||
+            !System.IO.Directory.EnumerateFiles(folder, "MANIFEST-*").Any(file => new System.IO.FileInfo(file).Length > 0))
+            throw new System.IO.InvalidDataException($"{folder} does not hold a RocksDB database.");
+
+        using var backend = new Backend(readOnly: true);
+        backend.Init(new DatomStoreSettings { Path = directory });
+        using var _ = backend.BeginUse();
+        if (backend.Db is not { } db) throw new System.IO.InvalidDataException($"The database in {folder} did not open.");
+        using var iterator = db.NewIterator();
+        iterator.SeekToFirst();
+        if (!iterator.Valid()) throw new System.IO.InvalidDataException($"The database in {folder} opens but holds no data.");
     }
 
     private static long Property(RocksDb db, string name)

@@ -105,6 +105,12 @@ public static class MutatingTools
         VerbTool.Create(context, "wabbajack_cancel",
             "Stops the Wabbajack modlist download that is running. It is not resumed after a restart.",
             readOnly: false, ["wabbajack", "cancel"], takesLoadout: false, context.Limits.ReadTimeout),
+        VerbTool.Create(context, "database_backup",
+            "Backs up the app's database next to itself, as a consistent copy taken while the app runs, and returns where it is, its size and which earlier backup it replaced. " +
+            "It keeps exactly one backup and removes only one it made itself. The copy shares storage with the live database, so it guards against a bad update or edit, not against losing the disk. " +
+            "It needs the SilverModManager window to be open. A backup the app took before an update's database changes is kept unless force is true.",
+            readOnly: false, ["database", "backup"], takesLoadout: false, context.Limits.SlowReadTimeout,
+            options: [new ToolParam("force", "true to replace a backup taken before an update's database changes with a copy of the updated database.", Type: "boolean")]),
         VerbTool.Create(context, "nexus_install",
             "Installs one Nexus Mods file into a loadout, as JSON: give modId for the mod's one main file, fileId for a specific file (nexus_files lists them), or both. " +
             "Only when the user asked for this install; do not chain installs on your own. " +

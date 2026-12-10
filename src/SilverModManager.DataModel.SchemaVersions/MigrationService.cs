@@ -36,6 +36,16 @@ public class MigrationService
         return !version.IsValid() ? (ushort)0 : version.CurrentVersion.Value;
     }
 
+    /// <summary>
+    /// The schema version the open database is at (0 if none was recorded).
+    /// </summary>
+    public ushort CurrentVersion => GetCurrentMigrationId(_connection.Db);
+
+    /// <summary>
+    /// True when <see cref="MigrateAll"/> has at least one migration to run.
+    /// </summary>
+    public bool HasPendingMigrations => _migrations.Any(m => m.Id > CurrentVersion);
+
     public async Task<IDb> InitialSetup()
     {
         var currentVersion = GetCurrentMigrationId(_connection.Db);

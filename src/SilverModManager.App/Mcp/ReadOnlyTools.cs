@@ -87,6 +87,9 @@ public static class ReadOnlyTools
             "Find the modlists with wabbajack_list.",
             readOnly: true, ["wabbajack", "status"], takesLoadout: false, context.Limits.ReadTimeout,
             options: [MutatingTools.WabbajackModlistParam(required: false)], flags: ["--json"]),
+        VerbTool.Create(context, "database_backups",
+            "Reports, as JSON, the app's database backup made by database_backup or by the app before an update: its folder, size, time, the app version that took it and why, or null when there is none.",
+            readOnly: true, ["database", "backups"], takesLoadout: false, context.Limits.ReadTimeout, flags: ["--json"]),
         VerbTool.Create(context, "nexus_search",
             $"Searches the Nexus Mods catalog of a loadout's game, as JSON: one page of {NexusModsSearchQuery.DefaultPageSize} mods with their id, name, author, version, endorsements and downloads, " +
             "then a last line with the page's offset, the total match count and whether another page exists. " +

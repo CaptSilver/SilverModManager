@@ -45,6 +45,7 @@ public sealed class McpTestHost : IAsyncDisposable
             .AddModule("games", "Games verbs")
             .AddModule("settings", "Settings verbs")
             .AddModule("wabbajack", "Wabbajack verbs")
+            .AddModule("database", "Database verbs")
             .AddModule("nexus", "Nexus verbs")
             .AddModule("fromsoft", "FromSoft verbs")
             .AddModule("fromsoft merge", "Merge verbs")
@@ -71,6 +72,8 @@ public sealed class McpTestHost : IAsyncDisposable
             .AddVerb(() => Verbs.WabbajackDownload)
             .AddVerb(() => Verbs.WabbajackStatus)
             .AddVerb(() => Verbs.WabbajackCancel)
+            .AddVerb(() => Verbs.DatabaseBackup)
+            .AddVerb(() => Verbs.DatabaseBackups)
             .AddVerb(() => Verbs.Launch)
             .AddVerb(() => Verbs.Revisions)
             .AddVerb(() => Verbs.Revert)
@@ -312,6 +315,20 @@ public sealed class McpTestHost : IAsyncDisposable
         public static async Task<int> WabbajackCancel([Injected] IRenderer renderer)
         {
             await renderer.TextLine("cancel");
+            return 0;
+        }
+
+        [Verb("database backup", "Stand-in for the database backup")]
+        public static async Task<int> DatabaseBackup([Injected] IRenderer renderer, [Option("f", "force", "Force", true)] bool force)
+        {
+            await renderer.TextLine($"database backup force={force}");
+            return 0;
+        }
+
+        [Verb("database backups", "Stand-in for the backup listing")]
+        public static async Task<int> DatabaseBackups([Injected] IRenderer renderer, [Option("j", "json", "Json", true)] bool json)
+        {
+            await renderer.TextLine($"database backups json={json}");
             return 0;
         }
 

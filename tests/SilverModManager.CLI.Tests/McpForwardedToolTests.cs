@@ -127,6 +127,16 @@ public sealed class McpForwardedToolTests : IAsyncDisposable
     }
 
     [Fact(Timeout = TimeoutMs)]
+    public async Task TheDatabaseTools_RunTheDatabaseVerbs_AndPassForceOnlyWhenTrue()
+    {
+        var tools = await ToolsAsync();
+
+        (await McpTestHost.CallAsync(tools, "database_backup")).Text.Trim().Should().Be("database backup force=False");
+        (await McpTestHost.CallAsync(tools, "database_backup", new JsonObject { ["force"] = true })).Text.Trim().Should().Be("database backup force=True");
+        (await McpTestHost.CallAsync(tools, "database_backups")).Text.Trim().Should().Be("database backups json=True");
+    }
+
+    [Fact(Timeout = TimeoutMs)]
     public async Task SettingsSet_AcceptsAnEmptyValueToClearASetting()
     {
         var result = await McpTestHost.CallAsync(await ToolsAsync(), "settings_set", new JsonObject { ["key"] = "HttpProxySettings.HttpProxy", ["value"] = "" });

@@ -86,6 +86,8 @@ public static class Services
         
         coll.AddSingleton<IStoreBackend>(_ => new Backend());
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IMemoryContributor, RocksDbMemoryContributor>());
+        coll.AddSingleton<IDatabaseBackupSource, LiveDatabaseBackupSource>();
+        coll.AddSingleton<DatabaseBackup>();
 
         coll.AddSingleton<JsonConverter, AbsolutePathConverter>();
         coll.AddSingleton<JsonConverter, RelativePathConverter>();

@@ -183,6 +183,10 @@ public class Program
         var migration = services.GetRequiredService<MigrationService>();
         if (modelExists)
         {
+            // The copy has to be taken before the migrations: afterwards it would hold the already-changed database,
+            // and a failed or unwanted update could not be undone from it.
+            if (migration.HasPendingMigrations) BackUpBeforeMigrating(services);
+
             // Run the migrations. GetResult rather than Wait, so a failure reaches the startup's report unwrapped.
             migration.MigrateAll().GetAwaiter().GetResult();
         }
@@ -194,6 +198,23 @@ public class Program
 
         // Bounded and never prompting: a keyring that is down leaves the app signed out, it does not stop it starting.
         SecretStartup.PrimeAsync(services, CancellationToken.None).Wait();
+    }
+
+    // A backup that cannot be taken (no free space, an unwritable folder) is reported but does not keep the app from
+    // starting: the person may still want to open it to free the space.
+    private static void BackUpBeforeMigrating(IServiceProvider services)
+    {
+        try
+        {
+            var time = services.GetRequiredService<TimeProvider>();
+            var result = services.GetRequiredService<DatabaseBackup>()
+                .Take(DatabaseBackupReason.BeforeMigration, ApplicationConstants.Version.ToString(), time.GetUtcNow());
+            Logger.LogInformation("Backed up the database to {Path} before running migrations; removed the previous backup: {Removed}", result.Backup.Folder, result.Removed ?? "none");
+        }
+        catch (Exception e)
+        {
+            Logger.LogWarning(e, "The database could not be backed up before running migrations; continuing without a backup");
+        }
     }
 
     internal static bool IsOurProcess(Process process)

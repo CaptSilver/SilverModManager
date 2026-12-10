@@ -227,6 +227,7 @@ public static class Services
             .AddCleanupVerbs()
             .AddStatusVerbs()
             .AddSettingsVerbs()
+            .AddDatabaseVerbs()
             .AddSteamShortcutVerbs()
             .AddSteamCli()
             .AddSteamWorkshop()
