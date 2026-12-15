@@ -18,6 +18,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\SilverModManager.SingleProcess.Tests\FakeMain.cs" Link="Fixtures\FakeMain.cs" />
         <Compile Include="..\Networking\SilverModManager.Networking.Thunderstore.Tests\Fixtures\RoutingHandler.cs" Link="Fixtures\RoutingHandler.cs" />
         <Compile Include="..\Networking\SilverModManager.Networking.Thunderstore.Tests\Fixtures\Gzip.cs" Link="Fixtures\Gzip.cs" />
         <Compile Include="..\Networking\SilverModManager.Networking.Thunderstore.Tests\Fixtures\ThunderstoreJson.cs" Link="Fixtures\ThunderstoreJson.cs" />

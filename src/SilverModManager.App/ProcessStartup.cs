@@ -107,11 +107,14 @@ public static class ProcessStartup
     private static readonly TimeSpan HostStopTimeout = TimeSpan.FromSeconds(15);
 
     private const int ClaimAttempts = 3;
+    private static readonly TimeSpan CliServerStartTimeout = TimeSpan.FromSeconds(5);
 
     public const string DryRunNeedsHeadlessMessage = "SilverModManager is open, so --dry-run cannot read its loadouts. Close SilverModManager and run it again.";
     public const string StartingMessage = "SilverModManager is starting...";
     public const string SecretsFileNeedsHeadlessMessage = "a secrets file applies to a headless process; close the window first";
     public const string OpenedMeanwhileMessage = "SilverModManager opened while this command was starting. Run it again.";
+    public const string StartedTogetherMessage = "Another SilverModManager was starting at the same time. Start it again.";
+    public const string CliServerTimeoutMessage = "SilverModManager's command server did not start within 5 s. Start it again.";
 
     /// <summary>
     /// Why an open window turned a launch away after looking at it.
@@ -268,8 +271,12 @@ public static class ProcessStartup
             }
 
             // Start the CLI server if we are the main process.
-            var cliServer = services.GetService<CliServer>();
-            cliServer?.StartCliServerAsync().Wait(timeout: TimeSpan.FromSeconds(5));
+            if (services.GetService<CliServer>() is { } cliServer && StartCliServer(services, logger, steps, cliServer) is { } serverRefusal)
+            {
+                steps.WriteError(serverRefusal);
+                if (startupMode.ShowUI || startupMode.StartsUiWhenNoMainRunning || startupMode.IsHeadlessRun) steps.Notify(services, serverRefusal);
+                return startupMode.IsHeadlessRun ? RunFailureExitCode : 1;
+            }
 
             LogMessages.RuntimeInformation(logger, RuntimeInformation.OSDescription, RuntimeInformation.FrameworkDescription, ApplicationConstants.InstallationMethod);
             steps.InstallGlobalHandlers(services);
@@ -309,7 +316,7 @@ public static class ProcessStartup
                 steps.WriteError(failure);
 
                 // Like the headless refusal above: a link clicked in a browser shows no stderr.
-                if (startupMode.StartsUiWhenNoMainRunning && ex is VersionMismatch or MainProcessSilent) steps.Notify(services, failure);
+                if (startupMode.StartsUiWhenNoMainRunning && ex is VersionMismatch or MainProcessSilent or MainProcessTokenMissing) steps.Notify(services, failure);
                 if (!startupMode.IsHeadlessRun) return 1;
 
                 steps.Notify(services, failure);
@@ -429,6 +436,37 @@ public static class ProcessStartup
     private static bool HasSecretsFileOverride(StartupMode startupMode, IServiceProvider services)
         => startupMode.SecretsFile is not null
            || !string.IsNullOrEmpty(services.GetService<IEnvironmentReader>()?.Get(SilverModManager.Secrets.Services.SecretsFileEnvironmentVariable));
+
+    /// <summary>
+    /// Starts the server that takes commands, and returns why it did not start, in words for the person, or null.
+    /// A window that cannot take commands is worse than none: every command would find a main that never answers.
+    /// </summary>
+    private static string? StartCliServer(IServiceProvider services, ILogger logger, ProcessStartupSteps steps, CliServer server)
+    {
+        try
+        {
+            if (server.StartCliServerAsync().Wait(timeout: CliServerStartTimeout)) return null;
+
+            logger.LogError("The CLI server did not start within {Seconds} s", CliServerStartTimeout.TotalSeconds);
+            return CliServerTimeoutMessage;
+        }
+        catch (AggregateException e) when (e.GetBaseException() is SingleProcessLockException)
+        {
+            // Another start took the slot while this one was opening the database: not a failure, so say who won.
+            var (winner, winnerKind, _) = steps.ReadSyncInfo(services);
+            var refusal = winner is null
+                ? StartedTogetherMessage
+                : winnerKind == MainKind.Gui ? OpenedMeanwhileMessage : steps.DescribeHeadlessMain(services, winnerKind, winner.Id);
+            logger.LogWarning("Could not become the main process: {Message}", refusal);
+            return refusal;
+        }
+        catch (AggregateException e)
+        {
+            var cause = e.GetBaseException();
+            logger.LogFailure(cause, "Could not start the CLI server");
+            return CliErrors.Describe(cause, services.GetRequiredService<IFileSystem>());
+        }
+    }
 
     private static bool TryClaim(IServiceProvider services, MainKind kind, ProcessStartupSteps steps, out string refusal)
     {

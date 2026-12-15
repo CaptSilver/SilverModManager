@@ -39,7 +39,7 @@ public class UserFacingExceptionGuardTests
         ["SilverModManager.MnemonicDB.Abstractions.UniqueConstraintException"] = "A database invariant broken by a bug in a writer.",
         ["SilverModManager.MnemonicDB.Abstractions.RetractionMismatchException"] = "A writer retracting a value the entity does not hold: a bug in that writer, refused before anything is written.",
         ["SilverModManager.Sdk.Hashes.HashCollisionException"] = DeveloperFacing,
-        ["SilverModManager.SingleProcess.Exceptions.SingleProcessLockException"] = "Startup finds the lock held and switches to the running instance; it never reaches a dialog.",
+        ["SilverModManager.SingleProcess.Exceptions.SingleProcessLockException"] = "Startup catches it when another process took the main slot first and says so in its own words; this message is never shown.",
         ["SilverModManager.Games.Unity.BepInEx.BepInExLayoutException"] = "Raised by the installer's layout detection and turned into the installer declining the archive.",
         ["SilverModManager.Games.Unity.MelonLoader.MelonLoaderLayoutException"] = "Raised by the installer's layout routing and turned into the installer declining the archive.",
         ["SilverModManager.Games.Bethesda.Loot.Database.ConditionParseException"] = Loot,

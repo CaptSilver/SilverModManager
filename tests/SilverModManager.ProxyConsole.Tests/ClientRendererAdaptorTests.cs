@@ -42,4 +42,21 @@ public class ClientRendererAdaptorTests(IServiceProvider provider)
 
         missing.Should().Be(0, "every reply to the arguments question has to carry the arguments the adaptor was given");
     }
+
+    [Fact(Timeout = TimeoutMs)]
+    public async Task TheAnswerCarriesTheArgumentsAndTheToken()
+    {
+        var definitions = provider.GetRequiredService<IEnumerable<IRenderableDefinition>>();
+        var (near, far) = FullDuplexStream.CreatePair();
+        var main = new Serializer(far, definitions);
+        await main.SendAsync(new ProgramArgumentsRequest());
+
+        var adaptor = new ClientRendererAdaptor(near, new LoggingRenderer(), provider, ["loadouts", "list"], token: "the-token");
+
+        var reply = await main.ReceiveAsync();
+        reply.Should().BeOfType<ProgramArgumentsResponse>().Which.Should().Match<ProgramArgumentsResponse>(
+            r => r.Arguments.SequenceEqual(new[] { "loadouts", "list" }) && r.Token == "the-token");
+        await far.DisposeAsync();
+        await adaptor.RunningTask.WaitAsync(TimeSpan.FromSeconds(30));
+    }
 }

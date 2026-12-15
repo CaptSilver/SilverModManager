@@ -71,4 +71,32 @@ public class TestScratchTests
         TestScratch.ResolveHostTemp(folder).Should().Be(folder);
         TestScratch.ResolveHostTemp(null).Should().Be(Path.TrimEndingDirectorySeparator(Path.GetTempPath()));
     }
+
+    [Fact]
+    public void SocketRoot_KeepsATempPathThatLeavesRoomForASocketPath()
+    {
+        TestScratch.SocketRoot("/tmp/short/").Should().Be("/tmp/short");
+    }
+
+    [Fact]
+    public void SocketRoot_FallsBackToTmpForATempPathThatWouldOverflowASocketPath()
+    {
+        TestScratch.SocketRoot("/var/tmp/" + new string('x', 90)).Should().Be("/tmp");
+    }
+
+    [Fact]
+    public void CreateSocketDirectory_MakesAnEmptyOwnerOnlyFolderThatHoldsASocketPath()
+    {
+        var folder = TestScratch.CreateSocketDirectory();
+        try
+        {
+            Directory.EnumerateFileSystemEntries(folder).Should().BeEmpty();
+            File.GetUnixFileMode(folder).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Path.GetDirectoryName(folder).Should().Be(TestScratch.SocketRoot(Path.GetTempPath()));
+        }
+        finally
+        {
+            Directory.Delete(folder);
+        }
+    }
 }

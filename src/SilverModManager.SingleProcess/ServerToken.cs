@@ -1,14 +1,15 @@
 using System.Security.Cryptography;
+using System.Text;
 using NexusMods.Paths;
 
 namespace SilverModManager.SingleProcess;
 
 /// <summary>
-/// The secret a client has to present to have the main process run a game for it. The CLI server listens on a
-/// loopback port that any local user can reach, and a launch starts an arbitrary command; the token lives in a file
-/// only the owner can read, so only a process of the same user can ask.
+/// The secret every request to the CLI server has to present: a command, a launch, anything that asks the main
+/// process to act. It lives in a file only the owner can read, so only a process of the same user can ask, even
+/// where something else lets a process reach the server's socket.
 /// </summary>
-internal static class LaunchToken
+internal static class ServerToken
 {
     /// <summary>
     /// Writes a fresh token over any earlier one, readable by the owner only from the first byte, and returns it.
@@ -47,6 +48,14 @@ internal static class LaunchToken
         }
     }
 
-    public static bool Matches(string expected, string? given)
-        => given is not null && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(expected), System.Text.Encoding.UTF8.GetBytes(given));
+    /// <summary>
+    /// Whether <paramref name="given"/> is the token the server expects. A missing token on either side never matches.
+    /// </summary>
+    /// <remarks>
+    /// The comparison time depends on the lengths but not the content; a real token is always the same length, so
+    /// the length gives nothing away.
+    /// </remarks>
+    public static bool Matches(string? expected, string? given)
+        => expected is not null && given is not null
+           && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(given));
 }

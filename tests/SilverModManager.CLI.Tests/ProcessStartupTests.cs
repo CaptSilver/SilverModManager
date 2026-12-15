@@ -62,6 +62,9 @@ public class ProcessStartupTests
         public int McpExitCode { get; set; }
         public List<StartupMode> McpModes { get; } = [];
 
+        /// <summary>A real server the host hands to startup, as the app's host does for a window.</summary>
+        public CliServer? Server { get; set; }
+
         public ProcessStartupSteps Steps() => new()
         {
             BuildHost = mode =>
@@ -72,6 +75,7 @@ public class ProcessStartupTests
                     .ConfigureServices(services => services
                         .AddSingleton<IEnvironmentReader>(new FakeEnvironment(Environment))
                         .AddSingleton(LogFileSystem)
+                        .AddSingletonIfSet(Server)
                         .AddHostedService(_ => new RecordingHostedService(Calls)))
                     .ConfigureLogging(logging => logging.AddProvider(new WarningRecorder(Warnings)))
                     .Build();
@@ -1315,4 +1319,96 @@ public class ProcessStartupTests
         recorder.Errors.Should().ContainSingle().Which.Should().Contain("--secrets-file needs a value");
         recorder.Calls.Should().BeEmpty();
     }
+
+    private sealed class ServerFixture : IDisposable
+    {
+        private readonly string _directory = TestScratch.CreateSocketDirectory();
+
+        private readonly AbsolutePath _syncPath;
+
+        public SyncFile SyncFile { get; }
+        public CliServer Server { get; }
+
+        public ServerFixture(string? folderInsideDirectory = null)
+        {
+            var folder = folderInsideDirectory is null ? _directory : Path.Combine(_directory, folderInsideDirectory);
+            Directory.CreateDirectory(folder);
+            _syncPath = FileSystem.Shared.FromUnsanitizedFullPath(Path.Combine(folder, "test.sync"));
+            SyncFile = new SyncFile(NullLogger<SyncFile>.Instance, _syncPath);
+            var services = new ServiceCollection()
+                .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
+                .AddSingleton<IFileSystem>(FileSystem.Shared)
+                .BuildServiceProvider();
+            Server = new CliServer(NullLogger<CliServer>.Instance, new CommandLineConfigurator(services, [], []), NSubstitute.Substitute.For<SilverModManager.Sdk.Settings.ISettingsManager>(), SyncFile, services);
+        }
+
+        /// <summary>Puts another live process (pid 1) in the main slot, as a start that won the race would have.</summary>
+        public ulong PlantMain(MainKind kind)
+        {
+            var word = (1UL << 32) | ((ulong)kind << 16);
+            using var array = new MultiProcessSharedArray(_syncPath, itemCount: 8);
+            array.CompareAndSwap(0, 0, word).Should().BeTrue();
+            return word;
+        }
+
+        public void Dispose()
+        {
+            Server.Dispose();
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AServerThatCannotStart_EndsTheStartWithAMessage_AndReleasesTheSlot()
+    {
+        using var fixture = new ServerFixture(new string('d', 110));
+        var recorder = new Recorder { Server = fixture.Server };
+
+        Run(recorder).Should().Be(1);
+
+        recorder.Errors.Should().ContainSingle().Which.Should().Contain("108 bytes").And.Contain("Set a shorter SyncFile path");
+        recorder.Notifications.Should().Equal(recorder.Errors);
+        recorder.Calls.Should().NotContain("ui").And.NotContain("cli-as-main").And.NotContain("install-handlers");
+        recorder.Calls.Should().EndWith(["host-stop", "close-database", "release-session", "release-main"]);
+    }
+
+    [Fact]
+    public void AWindowThatLosesTheSlot_SaysSilverModManagerOpenedMeanwhile()
+    {
+        using var fixture = new ServerFixture();
+        var planted = fixture.PlantMain(MainKind.Gui);
+        var recorder = new Recorder { Server = fixture.Server, LateSyncInfo = (Process.GetProcessById(1), MainKind.Gui, 0) };
+
+        Run(recorder).Should().Be(1);
+
+        recorder.Errors.Should().Equal(ProcessStartup.OpenedMeanwhileMessage);
+        recorder.Notifications.Should().Equal(ProcessStartup.OpenedMeanwhileMessage);
+        recorder.Calls.Should().NotContain("ui");
+        fixture.SyncFile.RawMainWord.Should().Be(planted);
+    }
+
+    [Fact]
+    public void AWindowThatLosesTheSlotToAHeadlessMain_SaysWhatIsRunning()
+    {
+        using var fixture = new ServerFixture();
+        var planted = fixture.PlantMain(MainKind.HeadlessCli);
+        var recorder = new Recorder
+        {
+            Server = fixture.Server,
+            LateSyncInfo = (Process.GetProcessById(1), MainKind.HeadlessCli, 0),
+            Describe = (kind, pid) => $"headless {kind} {pid}",
+        };
+
+        Run(recorder).Should().Be(1);
+
+        recorder.Errors.Should().Equal("headless HeadlessCli 1");
+        recorder.Described.Should().Equal((MainKind.HeadlessCli, 1));
+        fixture.SyncFile.RawMainWord.Should().Be(planted);
+    }
+}
+
+file static class ServiceCollectionTestExtensions
+{
+    public static IServiceCollection AddSingletonIfSet<T>(this IServiceCollection services, T? instance) where T : class
+        => instance is null ? services : services.AddSingleton(instance);
 }

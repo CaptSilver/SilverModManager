@@ -21,7 +21,7 @@ public class CliSettings() : ISettings
             {
                 Section = Sections.DeveloperTools,
                 DisplayName = "Start CLI Backend",
-                DescriptionFactory = _ => "On application start, opens a localhost TCP connection that accepts CLI commands.",
+                DescriptionFactory = _ => "On application start, opens a local socket that accepts CLI commands.",
             },
             new BooleanContainerOptions()
         );
@@ -49,7 +49,7 @@ public class CliSettings() : ISettings
     public bool StartCliBackend { get; set; } = true;
 
     /// <summary>
-    /// The path to the sync file, this file is used to publish the process id of the main process, and the TCP port it's listening on.
+    /// The path to the sync file, this file is used to publish the process id of the main process. The socket it listens on and its access token are files beside it.
     /// </summary>
     public AbsolutePath SyncFile { get; set; } = default;
     

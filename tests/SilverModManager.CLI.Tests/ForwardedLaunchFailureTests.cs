@@ -19,7 +19,7 @@ public sealed class ForwardedLaunchFailureTests : IAsyncLifetime
 {
     private const int TimeoutMs = 120_000;
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("forwarded-launch-failure-tests").FullName;
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
     private readonly FailingHandler _handler = new();
     private readonly List<(LogLevel Level, Exception? Exception)> _log = [];
     private CliServer? _server;

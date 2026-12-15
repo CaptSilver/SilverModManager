@@ -14,6 +14,7 @@ public class ClientRendererAdaptor
     private readonly IRenderer _renderer;
     private readonly Serializer _serializer;
     private readonly string[] _args;
+    private readonly string? _token;
 
     /// <summary>
     /// Constructs and adapter and starts forwarding commands from the duplexStream to the console. Arguments are
@@ -23,13 +24,15 @@ public class ClientRendererAdaptor
     /// <param name="renderer"></param>
     /// <param name="provider"></param>
     /// <param name="args"></param>
-    public ClientRendererAdaptor(Stream duplexStream, IRenderer renderer, IServiceProvider provider, string[]? args = null)
+    /// <param name="token">The access token the main process wants with the arguments.</param>
+    public ClientRendererAdaptor(Stream duplexStream, IRenderer renderer, IServiceProvider provider, string[]? args = null, string? token = null)
     {
         _stream = duplexStream;
         _renderer = renderer;
         _serializer = new Serializer(duplexStream, provider.GetRequiredService<IEnumerable<IRenderableDefinition>>());
         // Before the read loop starts: its first message is the question these answer.
         _args = args ?? Array.Empty<string>();
+        _token = token;
         _task = Task.Run(ForwardCommands);
     }
 
@@ -66,7 +69,8 @@ public class ClientRendererAdaptor
                     case ProgramArgumentsRequest:
                         await _serializer.SendAsync(new ProgramArgumentsResponse()
                         {
-                            Arguments = _args
+                            Arguments = _args,
+                            Token = _token,
                         });
                         break;
 

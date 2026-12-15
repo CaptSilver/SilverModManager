@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,7 +21,7 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
     // Every test here waits on a peer in the same process; a lost reply must fail the test by name rather than hold the run.
     private const int TimeoutMs = 120_000;
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("forwarded-launch-tests").FullName;
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
     private readonly FakeHandler _handler = new();
     private SyncFile _syncFile = null!;
     private CliServer? _server;
@@ -174,15 +173,13 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
             return new ForwardedLaunchExit(143);
         };
         await StartMain();
-        var (_, _, port) = _syncFile.GetSyncInfo();
 
-        using (var raw = new TcpClient())
+        using (var raw = FakeMain.ConnectRaw(_syncFile.SocketPathFor(Environment.ProcessId)))
         {
-            await raw.ConnectAsync(IPAddress.Loopback, port);
-            var serializer = new Serializer(raw.GetStream(), []);
+            var serializer = new Serializer(new NetworkStream(raw), []);
             (await serializer.ReceiveAsync()).Should().BeOfType<VersionHello>();
             (await serializer.ReceiveAsync()).Should().BeOfType<ProgramArgumentsRequest>();
-            await serializer.SendAsync(RawRequest(File.ReadAllText(_syncFile.TokenPath.GetFullPath())));
+            await serializer.SendAsync(RawRequest(File.ReadAllText(_syncFile.TokenPathFor(Environment.ProcessId).GetFullPath())));
             (await serializer.ReceiveAsync()).Should().BeOfType<LaunchAccepted>();
         }
 
@@ -193,11 +190,9 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
     public async Task ARequestWithoutTheMainProcessesToken_IsDeclinedWithoutAskingTheHandler()
     {
         await StartMain();
-        var (_, _, port) = _syncFile.GetSyncInfo();
 
-        using var raw = new TcpClient();
-        await raw.ConnectAsync(IPAddress.Loopback, port);
-        var serializer = new Serializer(raw.GetStream(), []);
+        using var raw = FakeMain.ConnectRaw(_syncFile.SocketPathFor(Environment.ProcessId));
+        var serializer = new Serializer(new NetworkStream(raw), []);
         await serializer.ReceiveAsync();
         await serializer.ReceiveAsync();
         await serializer.SendAsync(RawRequest("not the token"));
@@ -211,22 +206,29 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
     {
         await StartMain();
 
-        File.GetUnixFileMode(_syncFile.TokenPath.GetFullPath()).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.GetUnixFileMode(_syncFile.TokenPathFor(Environment.ProcessId).GetFullPath()).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    [Fact(Timeout = TimeoutMs)]
+    public async Task AMainProcessThatPublishesATcpPort_IsUnavailableAsOlder_WithoutConnecting()
+    {
+        _syncFile.TrySetMain(MainKind.Gui, 4242).Should().BeTrue();
+        var client = new CliClient(NullLogger<CliClient>.Instance, _syncFile, Services(null));
+
+        var outcome = await client.ForwardLaunchAsync(Launch(), CancellationToken.None);
+
+        outcome.Should().BeOfType<ForwardedLaunchOutcome.Unavailable>().Which.Reason.Should().Contain("older version");
     }
 
     [Fact(Timeout = TimeoutMs)]
     public async Task AMainProcessThatClosesTheConnectionWithoutAnswering_IsUnavailable_SoTheCallerCanSayItIsTooOld()
     {
         // What a build that does not know the request does: it fails to read it and drops the connection.
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        _syncFile.TrySetMain(MainKind.Gui, port).Should().BeTrue();
-        await File.WriteAllTextAsync(_syncFile.TokenPath.GetFullPath(), "token");
+        using var main = FakeMain.Start(_syncFile);
         var accepted = Task.Run(async () =>
         {
-            using var peer = await listener.AcceptTcpClientAsync();
-            var serializer = new Serializer(peer.GetStream(), []);
+            using var peer = main.Accept();
+            var serializer = new Serializer(new NetworkStream(peer), []);
             await serializer.SendAsync(AppBuild.Current.ToHello());
             await serializer.SendAsync(new ProgramArgumentsRequest());
             await serializer.ReceiveAsync();
@@ -242,15 +244,11 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
     [Fact(Timeout = TimeoutMs)]
     public async Task AMainProcessThatDiesAfterAccepting_IsAFailedLaunch_NotASilentSuccess()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        _syncFile.TrySetMain(MainKind.Gui, port).Should().BeTrue();
-        await File.WriteAllTextAsync(_syncFile.TokenPath.GetFullPath(), "token");
+        using var main = FakeMain.Start(_syncFile);
         var accepted = Task.Run(async () =>
         {
-            using var peer = await listener.AcceptTcpClientAsync();
-            var serializer = new Serializer(peer.GetStream(), []);
+            using var peer = main.Accept();
+            var serializer = new Serializer(new NetworkStream(peer), []);
             await serializer.SendAsync(AppBuild.Current.ToHello());
             await serializer.SendAsync(new ProgramArgumentsRequest());
             await serializer.ReceiveAsync();
@@ -269,7 +267,7 @@ public sealed class ForwardedLaunchTests : IAsyncLifetime
     public async Task WithNoTokenFileTheMainProcessIsUnavailable()
     {
         await StartMain();
-        File.Delete(_syncFile.TokenPath.GetFullPath());
+        File.Delete(_syncFile.TokenPathFor(Environment.ProcessId).GetFullPath());
         var client = new CliClient(NullLogger<CliClient>.Instance, _syncFile, Services(null));
 
         var outcome = await client.ForwardLaunchAsync(Launch(), CancellationToken.None);

@@ -1,7 +1,6 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using System.Net;
 using System.Net.Sockets;
 using NexusMods.Paths;
 using NSubstitute;
@@ -12,6 +11,7 @@ using SilverModManager.Sdk.ProxyConsole;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.SingleProcess;
 using SilverModManager.SingleProcess.Exceptions;
+using SilverModManager.SingleProcess.Tests;
 using Spectre.Console.Testing;
 
 namespace SilverModManager.CLI.Tests;
@@ -28,8 +28,8 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
 
     private static int _verbRuns;
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("version-handshake-tests").FullName;
-    private readonly List<TcpListener> _listeners = [];
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
+    private readonly List<FakeMain> _mains = [];
     private readonly CancellationTokenSource _fakeMain = new();
     private CliServer? _server;
 
@@ -63,7 +63,7 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
         if (_server is not null) await _server.StopAsync(CancellationToken.None);
         _server?.Dispose();
         await _fakeMain.CancelAsync();
-        foreach (var listener in _listeners) listener.Stop();
+        foreach (var main in _mains) main.Dispose();
         Directory.Delete(_directory, recursive: true);
     }
 
@@ -81,17 +81,15 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
     private CliClient StartFakeMain(Func<Serializer, Task> behaviour, TimeSpan greetingTimeout)
     {
         var services = Services();
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        _listeners.Add(listener);
-        SyncFile("fake.sync").TrySetMain(MainKind.Gui, ((IPEndPoint)listener.LocalEndpoint).Port).Should().BeTrue();
+        var main = FakeMain.Start(SyncFile("fake.sync"));
+        _mains.Add(main);
 
         _ = Task.Run(async () =>
         {
             try
             {
-                using var connection = await listener.AcceptTcpClientAsync();
-                await behaviour(new Serializer(connection.GetStream(), services.GetRequiredService<IEnumerable<IRenderableDefinition>>()));
+                using var connection = main.Accept();
+                await behaviour(new Serializer(new NetworkStream(connection), services.GetRequiredService<IEnumerable<IRenderableDefinition>>()));
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException)
             {
@@ -152,6 +150,54 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
     }
 
     [Fact(Timeout = TimeoutMs)]
+    public async Task WithNoTokenFile_AVerbIsRefusedInWords_AndNothingIsSent()
+    {
+        var sentAfterTheGreeting = new TaskCompletionSource<IMessage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = Services();
+        var main = FakeMain.Start(SyncFile("no-token.sync"));
+        _mains.Add(main);
+        File.Delete(main.TokenPath.GetFullPath());
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var connection = main.Accept();
+                var serializer = new Serializer(new NetworkStream(connection), services.GetRequiredService<IEnumerable<IRenderableDefinition>>());
+                await serializer.SendAsync(Running.ToHello());
+                await serializer.SendAsync(new ProgramArgumentsRequest());
+                sentAfterTheGreeting.TrySetResult(await serializer.ReceiveAsync());
+            }
+            catch (Exception e) when (e is IOException or EndOfStreamException or ObjectDisposedException or SocketException)
+            {
+                // The client left without sending anything, which is what this test wants.
+                sentAfterTheGreeting.TrySetResult(null);
+            }
+        });
+        var client = new CliClient(NullLogger<CliClient>.Instance, SyncFile("no-token.sync"), services, Running, TimeSpan.FromSeconds(30));
+
+        var act = () => client.ExecuteCommand(["test-handshake-ok"], new TestConsole());
+
+        var refusal = (await act.Should().ThrowAsync<MainProcessTokenMissing>()).Which;
+        refusal.Message.Should().Contain("left no access token");
+        CliErrors.ExitCode(refusal).Should().Be(CliErrors.RefusalExitCode);
+        (await sentAfterTheGreeting.Task.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeNull("nothing is sent without a token");
+        _verbRuns.Should().Be(0);
+    }
+
+    [Fact(Timeout = TimeoutMs)]
+    public async Task AMainThatPublishesATcpPort_IsRefusedAsOlder_AndNothingIsSent()
+    {
+        var sync = SyncFile("older.sync");
+        sync.TrySetMain(MainKind.Gui, 4242).Should().BeTrue();
+        var client = new CliClient(NullLogger<CliClient>.Instance, sync, Services(), Running);
+
+        var act = () => client.ExecuteCommand(["test-handshake-ok"], new TestConsole());
+
+        (await act.Should().ThrowAsync<VersionMismatch>()).Which.Message.Should().Contain("older version than this command (0.2.0)");
+        (await Probe(client)).Should().BeTrue();
+    }
+
+    [Fact(Timeout = TimeoutMs)]
     public async Task AMainThatNeverSpeaks_IsRefusedInWords_WhenTheGreetingTimesOut()
     {
         var client = StartFakeMain(_ => Task.Delay(Timeout.Infinite, _fakeMain.Token), TimeSpan.FromMilliseconds(300));
@@ -167,20 +213,9 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
     public async Task AMainThatNeverAcceptsTheConnection_IsRefusedInWords_WhenTheConnectTimesOut()
     {
         // A listener that never accepts, with its backlog filled, leaves the next connect hanging.
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start(1);
-        _listeners.Add(listener);
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var fillers = new List<TcpClient>();
-        for (var i = 0; i < 6; i++)
-        {
-            var filler = new TcpClient();
-            fillers.Add(filler);
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-            try { await filler.ConnectAsync(IPAddress.Loopback, port, cts.Token); }
-            catch (OperationCanceledException) { }
-        }
-        SyncFile("backlog.sync").TrySetMain(MainKind.Gui, port).Should().BeTrue();
+        var main = FakeMain.Start(SyncFile("backlog.sync"), backlog: 1);
+        _mains.Add(main);
+        var fillers = main.FillBacklog();
         var client = new CliClient(NullLogger<CliClient>.Instance, SyncFile("backlog.sync"), Services(), Running, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(300));
 
         try
@@ -200,23 +235,10 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
     [Fact(Timeout = TimeoutMs)]
     public async Task AMainThatNeverAcceptsTheConnection_MakesAForwardedLaunchUnavailable_WhenTheConnectTimesOut()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start(1);
-        _listeners.Add(listener);
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var fillers = new List<TcpClient>();
-        for (var i = 0; i < 6; i++)
-        {
-            var filler = new TcpClient();
-            fillers.Add(filler);
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-            try { await filler.ConnectAsync(IPAddress.Loopback, port, cts.Token); }
-            catch (OperationCanceledException) { }
-        }
         var sync = SyncFile("backlog-launch.sync");
-        sync.TrySetMain(MainKind.Gui, port).Should().BeTrue();
-        // Same name as SyncFile.TokenPath, which is internal.
-        await File.WriteAllTextAsync(Path.Combine(_directory, "backlog-launch.sync.launch-token"), "token");
+        var main = FakeMain.Start(sync, backlog: 1);
+        _mains.Add(main);
+        var fillers = main.FillBacklog();
         var client = new CliClient(NullLogger<CliClient>.Instance, sync, Services(), Running, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(300));
 
         try
@@ -271,19 +293,17 @@ public sealed class VersionHandshakeTests : IAsyncLifetime
     public async Task TheHeartbeatProbe_CountsAMainThatDropsTheFirstConnectionButGreetsTheSecond_AsReachable()
     {
         var services = Services();
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        _listeners.Add(listener);
-        SyncFile("retry.sync").TrySetMain(MainKind.Gui, ((IPEndPoint)listener.LocalEndpoint).Port).Should().BeTrue();
+        var main = FakeMain.Start(SyncFile("retry.sync"));
+        _mains.Add(main);
 
         _ = Task.Run(async () =>
         {
             try
             {
                 // The first connection is dropped without a word, the second is greeted.
-                using (await listener.AcceptTcpClientAsync()) { }
-                using var second = await listener.AcceptTcpClientAsync();
-                await new Serializer(second.GetStream(), services.GetRequiredService<IEnumerable<IRenderableDefinition>>()).SendAsync(new ProgramArgumentsRequest());
+                using (main.Accept()) { }
+                using var second = main.Accept();
+                await new Serializer(new NetworkStream(second), services.GetRequiredService<IEnumerable<IRenderableDefinition>>()).SendAsync(new ProgramArgumentsRequest());
                 await Task.Delay(Timeout.Infinite, _fakeMain.Token);
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException)

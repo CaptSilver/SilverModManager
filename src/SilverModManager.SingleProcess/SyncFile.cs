@@ -10,7 +10,8 @@ namespace SilverModManager.SingleProcess;
 /// </summary>
 public class SyncFile
 {
-    // Slot 0 layout: pid in the high 32 bits, kind in bits 16..31, port in bits 0..15.
+    // Slot 0 layout: pid in the high 32 bits, kind in bits 16..31, port in bits 0..15. This build serves on a socket
+    // beside the sync file and writes port 0; a nonzero port means a build that listened on loopback TCP.
     private const int KindShift = 16;
     private const ulong PortMask = 0xFFFF;
 
@@ -33,10 +34,54 @@ public class SyncFile
     }
 
     /// <summary>
-    /// Where the main process leaves the token a client must present to hand it a game launch. Next to the sync file
-    /// so that both find it from the same setting.
+    /// Where the main process with the given pid leaves the token a client has to present with every request. Next to
+    /// the sync file so that both find it from the same setting, and named by pid so that a start that loses the main
+    /// slot never overwrites the token of the main that holds it.
     /// </summary>
-    internal AbsolutePath TokenPath => _path.AppendExtension(new Extension(".launch-token"));
+    internal AbsolutePath TokenPathFor(int pid) => _path.AppendExtension(new Extension($".{pid}.token"));
+
+    /// <summary>
+    /// Where the main process with the given pid listens for clients.
+    /// </summary>
+    internal AbsolutePath SocketPathFor(int pid) => _path.AppendExtension(new Extension($".{pid}.sock"));
+
+    /// <summary>
+    /// Socket and token files that a main process left behind: those named for a pid other than
+    /// <paramref name="exceptPid"/>, and the single token file older builds wrote. Only for a process that holds the
+    /// main slot, because only then is no other main alive to own them.
+    /// </summary>
+    internal IReadOnlyList<AbsolutePath> LeftoverServerFiles(int exceptPid)
+    {
+        var fullPath = _path.GetFullPath();
+        var directory = Path.GetDirectoryName(fullPath);
+        if (directory is null || !Directory.Exists(directory)) return [];
+
+        var prefix = Path.GetFileName(fullPath) + ".";
+        var leftovers = new List<AbsolutePath>();
+        foreach (var entry in Directory.EnumerateFileSystemEntries(directory, prefix + "*"))
+        {
+            // The pattern also matches the sync file itself, which has no suffix.
+            var name = Path.GetFileName(entry);
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+
+            var suffix = name[prefix.Length..];
+            if (suffix == "launch-token" || IsServerFileOfAnotherPid(suffix, exceptPid))
+                leftovers.Add(_path.FileSystem.FromUnsanitizedFullPath(entry));
+        }
+
+        return leftovers;
+    }
+
+    private static bool IsServerFileOfAnotherPid(string suffix, int exceptPid)
+    {
+        var dot = suffix.IndexOf('.');
+        if (dot <= 0) return false;
+
+        var extension = suffix[(dot + 1)..];
+        return (extension is "sock" or "token")
+               && int.TryParse(suffix.AsSpan(0, dot), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+               && pid != exceptPid;
+    }
 
     /// <summary>
     /// The raw slot 0 word, for tests that need to plant or inspect it.

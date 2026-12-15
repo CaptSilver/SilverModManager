@@ -1,6 +1,5 @@
 using NexusMods.Paths;
 using System.Collections.Concurrent;
-using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -17,8 +16,9 @@ using SilverModManager.SingleProcess.Exceptions;
 namespace SilverModManager.SingleProcess;
 
 /// <summary>
-/// A long-running service that listens for incoming connections from clients and executes them as if they ran
-/// on as CLI command.
+/// A long-running service that listens on a Unix socket beside the sync file and executes what clients send as if
+/// it ran as a CLI command. Every request has to present the token this process wrote next to the socket; a
+/// connection that does not gets nothing run for it.
 /// </summary>
 public sealed class CliServer : IHostedService, IDisposable
 {
@@ -27,8 +27,8 @@ public sealed class CliServer : IHostedService, IDisposable
 
     private bool _started;
 
-    private TcpListener? _tcpListener;
-    private string? _launchToken;
+    private Socket? _listener;
+    private string? _token;
     private IRenderableDefinition[] _renderableDefinitions = [];
     private readonly ConcurrentDictionary<Guid, Task> _runningClients = [];
 
@@ -62,53 +62,134 @@ public sealed class CliServer : IHostedService, IDisposable
     /// Starts the CLI server, listening for incoming connections.
     /// This method needs to be called explicitly to start the server.
     /// </summary>
+    /// <exception cref="CliServerUnavailable">The socket or the token file could not be created.</exception>
+    /// <exception cref="SingleProcessLockException">Another process holds the main slot.</exception>
     public async Task StartCliServerAsync()
     {
         if (!_started)
         {
             _started = true;
-            await StartTcpListenerAsync();
+            try
+            {
+                await StartListenerAsync();
+            }
+            catch
+            {
+                _started = false;
+                throw;
+            }
         }
     }
 
-    private Task StartTcpListenerAsync()
+    private Task StartListenerAsync()
     {
-        // Before the port is published, so a client that finds the port also finds the token.
-        _launchToken = LaunchToken.Create(_syncFile.TokenPath);
+        var pid = Environment.ProcessId;
+        var socketPath = _syncFile.SocketPathFor(pid);
+        var tokenPath = _syncFile.TokenPathFor(pid);
 
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        _tcpListener = listener;
-        listener.Start();
+        // Only this process's own names are touched until the slot is ours: a start that loses it must leave the live
+        // main's socket and token alone.
+        Socket listener;
+        try
+        {
+            WarnIfDirectoryIsShared(socketPath);
+            _token = ServerToken.Create(tokenPath);
+            listener = ServerSocket.Listen(socketPath);
+        }
+        catch (Exception e) when (e is ArgumentOutOfRangeException or SocketException or IOException or UnauthorizedAccessException)
+        {
+            DeleteGuarded(tokenPath);
+            DeleteGuarded(socketPath);
+            _logger.LogError(e, "Could not open the CLI socket {Socket}", socketPath);
+            throw Unavailable(socketPath, e);
+        }
+
+        _listener = listener;
 
         // The accept loop and the greeting run on a thread of their own and use blocking calls. Async socket work
         // finishes on the thread pool, and while a download batch holds every worker a greeting that waits for one
         // looks like a hung main to the process asking.
         _renderableDefinitions = _serviceProvider.GetRequiredService<IEnumerable<IRenderableDefinition>>().ToArray();
         new Thread(() => AcceptLoop(listener)) { IsBackground = true, Name = "CliServer accept" }.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        if (!_syncFile.TrySetMain(MainKind.Gui, port))
+        // Last, so a client that finds the slot finds the socket and the token too.
+        if (!_syncFile.TrySetMain(MainKind.Gui, 0))
         {
             _logger.LogError("Failed to set main process in shared array, another process is likely running");
+            CloseListener();
+            DeleteGuarded(socketPath);
+            DeleteGuarded(tokenPath);
             throw new SingleProcessLockException();
         }
 
-        _logger.LogInformation("Started TCP listener on port {Port}", port);
+        // The slot is ours, so no other main is alive to own what an earlier one left.
+        foreach (var leftover in _syncFile.LeftoverServerFiles(pid))
+        {
+            _logger.LogDebug("Removing {File}, left by a main process that is gone", leftover);
+            DeleteGuarded(leftover);
+        }
+
+        _logger.LogInformation("Started CLI socket {Socket}", socketPath);
         return Task.CompletedTask;
     }
 
-    private void AcceptLoop(TcpListener listener)
+    private static CliServerUnavailable Unavailable(AbsolutePath socketPath, Exception cause)
+    {
+        var message = cause is ArgumentOutOfRangeException
+            ? $"SilverModManager cannot open its command socket: {socketPath} is longer than a socket path may be (108 bytes). Set a shorter SyncFile path in the settings."
+            : $"SilverModManager cannot create its command socket and access token in {socketPath.Parent}: {cause.Message}. Check that the folder exists and that you can write to it.";
+        return new CliServerUnavailable(message, cause);
+    }
+
+    /// <summary>
+    /// The socket is owner-only whatever its folder allows, but another user who can write to the folder can plant
+    /// names in it, which stops the server from starting.
+    /// </summary>
+    private void WarnIfDirectoryIsShared(AbsolutePath socketPath)
+    {
+        var directory = socketPath.Parent.GetFullPath();
+        var shared = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                     | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        if (Directory.Exists(directory) && (File.GetUnixFileMode(directory) & shared) != 0)
+            _logger.LogWarning("The folder {Directory} holding the CLI socket is open to other users", directory);
+    }
+
+    private void DeleteGuarded(AbsolutePath file)
+    {
+        try
+        {
+            File.Delete(file.GetFullPath());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(e, "Could not delete {File}", file);
+        }
+    }
+
+    private void CloseListener()
+    {
+        try
+        {
+            _listener?.Dispose();
+        }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException)
+        {
+            _logger.LogDebug(e, "The CLI socket was already closed");
+        }
+    }
+
+    private void AcceptLoop(Socket listener)
     {
         while (_started && !_cancellationTokenSource.IsCancellationRequested)
         {
-            TcpClient found;
+            Socket found;
             try
             {
-                found = listener.AcceptTcpClient();
+                found = listener.Accept();
             }
             catch (Exception ex) when (_cancellationTokenSource.IsCancellationRequested || ex is ObjectDisposedException)
             {
-                _logger.LogInformation("TCP listener was stopped, stopping");
+                _logger.LogInformation("CLI socket was stopped, stopping");
                 return;
             }
             catch (Exception ex)
@@ -119,11 +200,12 @@ public sealed class CliServer : IHostedService, IDisposable
             }
 
             Serializer serializer;
+            NetworkStream stream;
             try
             {
-                found.NoDelay = true; // Disable Nagle's algorithm to reduce delay.
-                found.SendTimeout = 5000;
-                serializer = new Serializer(found.GetStream(), _renderableDefinitions);
+                stream = new NetworkStream(found, ownsSocket: true);
+                stream.WriteTimeout = 5000;
+                serializer = new Serializer(stream, _renderableDefinitions);
 
                 // Written here, not by the handler: the client decides whether the main is alive from these two frames.
                 serializer.Send(_build.ToHello());
@@ -136,12 +218,12 @@ public sealed class CliServer : IHostedService, IDisposable
                 continue;
             }
 
-            // Logged before the hand-off: the handler disposes the connection when it is done, and a client that hangs
-            // up at once gets there before this thread does. An exception here has no catcher and ends the process.
-            _logger.LogInformation("Accepted TCP connection from {RemoteEndPoint}", (found.Client.RemoteEndPoint as IPEndPoint)?.Port);
+            // Logged before the hand-off: the handler disposes the connection when it is done. An exception here has no
+            // catcher and ends the process.
+            _logger.LogInformation("Accepted a client");
 
             var id = Guid.NewGuid();
-            var task = Task.Run(() => HandleClientAsync(id, found, serializer), CancellationToken.None);
+            var task = Task.Run(() => HandleClientAsync(id, stream, serializer), CancellationToken.None);
             _ = _runningClients.GetOrAdd(id, task);
         }
     }
@@ -149,12 +231,20 @@ public sealed class CliServer : IHostedService, IDisposable
     /// <summary>
     /// Handle a client connection that has been greeted and asked what it wants
     /// </summary>
-    private async Task HandleClientAsync(Guid id, TcpClient client, Serializer serializer)
+    private async Task HandleClientAsync(Guid id, NetworkStream client, Serializer serializer)
     {
         try
         {
             var reply = await serializer.ReceiveAsync();
             var renderer = ProxiedRenderer.Over(serializer);
+
+            // Before anything runs: the token is the only thing that tells a process of this user from any other.
+            if (reply is ProgramArgumentsResponse or LaunchRequest && !ServerToken.Matches(_token, PresentedToken(reply)))
+            {
+                await RefuseAsync(serializer, renderer, reply);
+                return;
+            }
+
             switch (reply)
             {
                 case ProgramArgumentsResponse arguments:
@@ -169,10 +259,11 @@ public sealed class CliServer : IHostedService, IDisposable
                     break;
             }
         }
-        catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException)
+        catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException or MemoryPackSerializationException or ArgumentOutOfRangeException)
         {
             // A client that checks the greeting and walks away (a different build) never answers the question.
-            _logger.LogInformation(e, "A client went away before it sent a request");
+            // A frame that is not a message (or names an impossible size) ends the connection and nothing runs.
+            _logger.LogInformation(e, "A client went away or sent something that is not a request");
         }
         finally
         {
@@ -181,19 +272,32 @@ public sealed class CliServer : IHostedService, IDisposable
         }
     }
 
+    private static string? PresentedToken(IMessage? message) => message switch
+    {
+        ProgramArgumentsResponse arguments => arguments.Token,
+        LaunchRequest launch => launch.Token,
+        _ => null,
+    };
+
+    private async Task RefuseAsync(Serializer serializer, IRenderer renderer, IMessage? request)
+    {
+        _logger.LogWarning("Refusing a {Message} that did not present the access token", request?.GetType().Name);
+        if (request is LaunchRequest)
+        {
+            await TrySendAsync(serializer, new LaunchDeclined { Reason = "the launch did not present this SilverModManager's access token" });
+            return;
+        }
+
+        await renderer.TextLine("SilverModManager refused this command: it did not present this window's access token. Close SilverModManager, start it again and run the command again.");
+        await TrySendAsync(serializer, new CommandExited { ExitCode = CliErrors.RefusalExitCode });
+    }
+
     /// <summary>
     /// Runs a game launch for a <c>run</c> process: asks the handler, tells the client whether it was taken, and
     /// reports how it ended. A stop request, a client that goes away and the server shutting down all stop the launch.
     /// </summary>
     private async Task RunForwardedLaunchAsync(Serializer serializer, LaunchRequest request)
     {
-        if (_launchToken is null || !LaunchToken.Matches(_launchToken, request.Token))
-        {
-            _logger.LogWarning("Refusing a launch request that did not present the launch token");
-            await TrySendAsync(serializer, new LaunchDeclined { Reason = "the launch did not present this SilverModManager's launch token" });
-            return;
-        }
-
         var handler = _serviceProvider.GetService<IForwardedLaunchHandler>();
         if (handler is null)
         {
@@ -294,7 +398,8 @@ public sealed class CliServer : IHostedService, IDisposable
         // waiting on the token
         _ = _cancellationTokenSource.CancelAsync();
 
-        _tcpListener?.Stop();
+        CloseListener();
+        RemoveOwnFiles();
         await Task.WhenAll(_runningClients.Values.ToArray());
         _started = false;
     }
@@ -305,6 +410,16 @@ public sealed class CliServer : IHostedService, IDisposable
         if (!_started) return;
         _started = false;
         _cancellationTokenSource.Dispose();
-        _tcpListener?.Dispose();
+        CloseListener();
+        RemoveOwnFiles();
+    }
+
+    /// <summary>
+    /// The socket first, so nothing connects once the token is gone.
+    /// </summary>
+    private void RemoveOwnFiles()
+    {
+        DeleteGuarded(_syncFile.SocketPathFor(Environment.ProcessId));
+        DeleteGuarded(_syncFile.TokenPathFor(Environment.ProcessId));
     }
 }

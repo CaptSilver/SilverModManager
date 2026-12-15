@@ -21,7 +21,7 @@ namespace SilverModManager.CLI.Tests;
 /// </summary>
 public sealed class McpTestHost : IAsyncDisposable
 {
-    public string Directory { get; } = System.IO.Directory.CreateTempSubdirectory("mcp-tests").FullName;
+    public string Directory { get; } = TestScratch.CreateSocketDirectory();
 
     private CliServer? _server;
     private readonly ServiceProvider _services;

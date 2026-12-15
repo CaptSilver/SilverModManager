@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
 using System.Net.Sockets;
 using FluentAssertions;
 using MemoryPack;
@@ -23,7 +22,7 @@ public sealed class ServerUnderLoadTests : IDisposable
 {
     public const string Name = "Thread pool saturation";
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("server-load-tests").FullName;
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
@@ -37,7 +36,7 @@ public sealed class ServerUnderLoadTests : IDisposable
             new SyncFile(NullLogger<SyncFile>.Instance, syncPath), services
         );
         server.StartCliServerAsync().GetAwaiter().GetResult();
-        var port = new SyncFile(NullLogger<SyncFile>.Instance, syncPath).GetSyncInfo().Port;
+        var socketPath = new SyncFile(NullLogger<SyncFile>.Instance, syncPath).SocketPathFor(Environment.ProcessId);
 
         using var gate = new ManualResetEventSlim();
         ThreadPool.GetMinThreads(out var minWorkers, out _);
@@ -66,10 +65,10 @@ public sealed class ServerUnderLoadTests : IDisposable
             {
                 try
                 {
-                    using var tcp = new TcpClient();
-                    tcp.Connect(IPAddress.Loopback, port);
-                    tcp.ReceiveTimeout = 3000;
-                    var stream = tcp.GetStream();
+                    // A blocking connect: an asynchronous one would need the saturated pool to finish.
+                    using var peer = FakeMain.ConnectRaw(socketPath);
+                    peer.ReceiveTimeout = 3000;
+                    var stream = new NetworkStream(peer);
                     first = ReadFrame(stream);
                     second = ReadFrame(stream);
                 }

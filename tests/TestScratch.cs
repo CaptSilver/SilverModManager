@@ -42,6 +42,31 @@ internal static class TestScratch
     /// </summary>
     public static string CombineReflink(params string[] parts) => Path.Combine([ReflinkRoot, .. parts]);
 
+    /// <summary>
+    /// The folder under which a test that binds a Unix socket makes its directory: <paramref name="tempPath"/> when
+    /// the whole socket path fits in the 108 bytes a socket address holds, else /tmp. test.sh puts TMPDIR in a
+    /// per-run folder that can be long on its own.
+    /// </summary>
+    /// <remarks>
+    /// 55 covers the folder name below (13 with its slash), a sync file name of up to 28 with its slash, and
+    /// <c>.&lt;7-digit pid&gt;.sock</c> (13), against a limit of 100 that leaves room for the terminator.
+    /// </remarks>
+    internal static string SocketRoot(string tempPath)
+    {
+        var trimmed = Path.TrimEndingDirectorySeparator(tempPath);
+        return trimmed.Length + 55 <= 100 ? trimmed : "/tmp";
+    }
+
+    /// <summary>
+    /// A new empty folder whose path is short enough to hold a Unix socket. The caller deletes it.
+    /// </summary>
+    public static string CreateSocketDirectory()
+    {
+        var path = Path.Combine(SocketRoot(Path.GetTempPath()), $"smm-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}");
+        Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path;
+    }
+
     internal static string Resolve(string? value, string fallback, string variable = RootVariable)
     {
         if (string.IsNullOrWhiteSpace(value)) return Path.TrimEndingDirectorySeparator(fallback);

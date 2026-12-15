@@ -528,7 +528,7 @@ public class LoadoutIniVerbTests(ITestOutputHelper helper) : SkyrimIniVerbTest<L
     {
         var loadout = await CreateLoadout();
         await SeedBaseline(loadout, "Skyrim.ini", SkyrimText);
-        var directory = Directory.CreateTempSubdirectory("mcp-ini-verbs").FullName;
+        var directory = TestScratch.CreateSocketDirectory();
         var syncFile = new SyncFile(NullLogger<SyncFile>.Instance, NexusMods.Paths.FileSystem.Shared.FromUnsanitizedFullPath(Path.Combine(directory, "test.sync")));
         using var server = new CliServer(NullLogger<CliServer>.Instance, ServiceProvider.GetRequiredService<CommandLineConfigurator>(), Substitute.For<ISettingsManager>(), syncFile, ServiceProvider);
         try

@@ -2,7 +2,6 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using System.Net;
 using System.Net.Sockets;
 using NexusMods.Paths;
 using SilverModManager.CrossPlatform;
@@ -15,6 +14,7 @@ using SilverModManager.Sdk.Errors;
 using SilverModManager.Sdk.ProxyConsole;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.SingleProcess;
+using SilverModManager.SingleProcess.Tests;
 using Spectre.Console.Testing;
 
 namespace SilverModManager.CLI.Tests;
@@ -27,7 +27,7 @@ public sealed class CliErrorTests : IAsyncLifetime
 {
     private const int TimeoutMs = 120_000;
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("cli-error-tests").FullName;
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
     private CliServer? _server;
 
     private sealed class TestRefusal(string message) : UserFacingException(message)
@@ -90,7 +90,7 @@ public sealed class CliErrorTests : IAsyncLifetime
         if (_server is not null) await _server.StopAsync(CancellationToken.None);
         _server?.Dispose();
         await _fakeMain.CancelAsync();
-        foreach (var listener in _listeners) listener.Stop();
+        foreach (var main in _mains) main.Dispose();
         Directory.Delete(_directory, recursive: true);
     }
 
@@ -250,18 +250,15 @@ public sealed class CliErrorTests : IAsyncLifetime
     {
         var services = Services();
         var syncPath = FileSystem.Shared.FromUnsanitizedFullPath(Path.Combine(_directory, $"fake-{Guid.NewGuid():N}.sync"));
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        _listeners.Add(listener);
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        new SyncFile(NullLogger<SyncFile>.Instance, syncPath).TrySetMain(MainKind.Gui, port).Should().BeTrue();
+        var main = FakeMain.Start(new SyncFile(NullLogger<SyncFile>.Instance, syncPath));
+        _mains.Add(main);
 
         _ = Task.Run(async () =>
         {
             try
             {
-                using var connection = await listener.AcceptTcpClientAsync();
-                var serializer = new Serializer(connection.GetStream(), services.GetRequiredService<IEnumerable<IRenderableDefinition>>());
+                using var connection = main.Accept();
+                var serializer = new Serializer(new NetworkStream(connection), services.GetRequiredService<IEnumerable<IRenderableDefinition>>());
                 await serializer.SendAsync(AppBuild.Current.ToHello());
                 await serializer.SendAsync(new ProgramArgumentsRequest());
                 await serializer.ReceiveAsync();
@@ -283,7 +280,7 @@ public sealed class CliErrorTests : IAsyncLifetime
         return new CliClient(NullLogger<CliClient>.Instance, new SyncFile(NullLogger<SyncFile>.Instance, syncPath), services);
     }
 
-    private readonly List<TcpListener> _listeners = [];
+    private readonly List<FakeMain> _mains = [];
     private readonly CancellationTokenSource _fakeMain = new();
 
     private sealed class LevelRecorder : ILoggerProvider

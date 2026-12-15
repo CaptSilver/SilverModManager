@@ -305,6 +305,20 @@ public sealed class McpForwardedToolTests : IAsyncDisposable
     }
 
     [Fact(Timeout = TimeoutMs)]
+    public async Task WithNoTokenFile_AToolCallIsAnErrorThatSaysSo()
+    {
+        await using var main = new McpTestHost();
+        var client = await main.StartMainAsync();
+        foreach (var token in Directory.EnumerateFiles(main.Directory, "*.token")) File.Delete(token);
+        var tools = McpToolTable.Create(main.Context(client), readOnly: false);
+
+        var result = await McpTestHost.CallAsync(tools, "games_list");
+
+        result.IsError.Should().BeTrue();
+        result.Text.Should().Contain("left no access token");
+    }
+
+    [Fact(Timeout = TimeoutMs)]
     public async Task AppStatus_WithNoMain_StillAnswers_AndSaysTheAppIsNotRunning()
     {
         var tools = McpToolTable.Create(_host.Context(_host.ClientWithoutMain()), readOnly: false);
@@ -320,7 +334,7 @@ public sealed class McpForwardedToolTests : IAsyncDisposable
     {
         var home = Environment.GetEnvironmentVariable("HOME");
 
-        Path.GetFullPath(_host.Directory).Should().StartWith(Path.GetTempPath());
+        Path.GetFullPath(_host.Directory).Should().StartWith(TestScratch.SocketRoot(Path.GetTempPath()));
         if (!string.IsNullOrEmpty(home) && !Path.GetTempPath().StartsWith(home)) _host.Directory.Should().NotStartWith(home);
     }
 

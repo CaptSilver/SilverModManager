@@ -18,4 +18,8 @@ public class ConsoleSettings
     /// </summary>
     public required IRenderer Renderer { get; init; }
 
+    /// <summary>
+    /// The main process's access token, sent with the arguments
+    /// </summary>
+    public string? Token { get; init; }
 }

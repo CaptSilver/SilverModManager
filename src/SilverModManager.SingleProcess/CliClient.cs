@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using SilverModManager.ProxyConsole;
@@ -52,60 +51,69 @@ public class CliClient(
 
     private async Task<CommandResult> ExecuteCommandCoreAsync(string[] args, IRenderer renderer, CancellationToken token)
     {
-        var (process, kind, port) = syncFile.GetSyncInfo();
-        if (process is null)
-        {
-            throw new NoMainProcessStarted();
-        }
-
-        // A headless main has no server to connect to, and starting another main would
-        // fight it for the game and the database.
-        if (kind != MainKind.Gui)
-        {
-            throw new HeadlessMainRunning(kind, process.Id);
-        }
-
-        logger.LogInformation("Found main process {ProcessId} listening on port {Port}", process.Id, port);
-
-        using var client = new TcpClient();
-        client.NoDelay = true; // Disable Nagle's algorithm to reduce delay.
+        var pid = 0;
         try
         {
-            await ConnectAsync(client, port, token);
-            await using var stream = client.GetStream();
+            (int Pid, NetworkStream Stream) opened;
+            try
+            {
+                opened = await OpenAsync(_connectTimeout, token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw new MainProcessNotAccepting(ConnectTimeoutMessage(_connectTimeout));
+            }
 
-            logger.LogDebug("Connected to main process {ProcessId} on port {Port}", process.Id, port);
+            pid = opened.Pid;
+            await using var stream = opened.Stream;
+
+            logger.LogDebug("Connected to main process {ProcessId}", pid);
             await CheckGreetingAsync(new Serializer(stream, provider.GetRequiredService<IEnumerable<IRenderableDefinition>>()), token);
+
+            // After the greeting: a build mismatch is reported first, and nothing is sent without a token.
+            var accessToken = ServerToken.Read(syncFile.TokenPathFor(pid)) ?? throw new MainProcessTokenMissing();
             return await RunTillCloseAsync(new ConsoleSettings
             {
                 Arguments = args,
                 Renderer = renderer,
+                Token = accessToken,
             }, stream, token);
         }
         catch (SocketException)
         {
-            logger.LogWarning("Failed to connect to main process {ProcessId} on port {Port}", process.Id, port);
+            logger.LogWarning("Failed to connect to main process {ProcessId}", pid);
             throw;
         }
     }
 
     /// <summary>
-    /// Connects within the connect timeout, so a port that takes no connection is not mistaken for a verb that runs long.
+    /// Finds the main process in the sync file and connects to its socket within <paramref name="connectTimeout"/>.
     /// </summary>
-    /// <exception cref="MainProcessNotAccepting">The connection was not taken in time.</exception>
-    private async Task ConnectAsync(TcpClient client, int port, CancellationToken token)
+    /// <exception cref="NoMainProcessStarted">The slot names no live process.</exception>
+    /// <exception cref="HeadlessMainRunning">The main is headless and serves no socket.</exception>
+    /// <exception cref="VersionMismatch">The main publishes a TCP port, so it is a build from before the socket.</exception>
+    /// <exception cref="OperationCanceledException">The connect timeout passed with the caller's token not cancelled.</exception>
+    private async Task<(int Pid, NetworkStream Stream)> OpenAsync(TimeSpan connectTimeout, CancellationToken token)
     {
-        using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        connectTimeout.CancelAfter(_connectTimeout);
-        try
-        {
-            await client.ConnectAsync(IPAddress.Loopback, port, connectTimeout.Token);
-        }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        {
-            var seconds = (int)Math.Ceiling(_connectTimeout.TotalSeconds);
-            throw new MainProcessNotAccepting($"SilverModManager is running but did not accept the connection within {seconds} s. It may be busy. Try again in a moment.");
-        }
+        var (process, kind, port) = syncFile.GetSyncInfo();
+        if (process is null) throw new NoMainProcessStarted();
+
+        // A headless main has no server to connect to, and starting another main would
+        // fight it for the game and the database.
+        if (kind != MainKind.Gui) throw new HeadlessMainRunning(kind, process.Id);
+
+        // A build from before the socket listens on that port; nothing is sent to it.
+        if (port != 0) throw new VersionMismatch($"The running SilverModManager is an older version than this command ({_build.Version}). {Remedy}");
+
+        logger.LogInformation("Found main process {ProcessId}", process.Id);
+        var socket = await ServerSocket.ConnectAsync(syncFile.SocketPathFor(process.Id), connectTimeout, token);
+        return (process.Id, new NetworkStream(socket, ownsSocket: true));
+    }
+
+    private static string ConnectTimeoutMessage(TimeSpan timeout)
+    {
+        var seconds = (int)Math.Ceiling(timeout.TotalSeconds);
+        return $"SilverModManager is running but did not accept the connection within {seconds} s. It may be busy. Try again in a moment.";
     }
 
     /// <summary>
@@ -116,22 +124,17 @@ public class CliClient(
     /// <exception cref="MainProcessSilent">The main process did not answer within the greeting timeout.</exception>
     public async Task ProbeAsync()
     {
-        var (process, kind, port) = syncFile.GetSyncInfo();
-        if (process is null) throw new NoMainProcessStarted();
-        if (kind != MainKind.Gui) throw new HeadlessMainRunning(kind, process.Id);
-
-        using var connectTimeout = new CancellationTokenSource(_greetingTimeout);
-        using var client = new TcpClient();
+        NetworkStream opened;
         try
         {
-            await client.ConnectAsync(IPAddress.Loopback, port, connectTimeout.Token);
+            (_, opened) = await OpenAsync(_greetingTimeout, CancellationToken.None);
         }
         catch (OperationCanceledException)
         {
             throw new MainProcessSilent(MainProcessSilentMessage);
         }
 
-        await using var stream = client.GetStream();
+        await using var stream = opened;
         await CheckGreetingAsync(new Serializer(stream, provider.GetRequiredService<IEnumerable<IRenderableDefinition>>()), CancellationToken.None);
     }
 
@@ -148,28 +151,29 @@ public class CliClient(
         var (process, kind, port) = syncFile.GetSyncInfo();
         if (process is null) throw new NoMainProcessStarted();
         if (kind != MainKind.Gui) throw new HeadlessMainRunning(kind, process.Id);
+        if (port != 0) return new ForwardedLaunchOutcome.Unavailable($"the running SilverModManager is an older version than this launch ({_build.Version}). {Remedy}");
 
-        var token = LaunchToken.Read(syncFile.TokenPath);
-        if (token is null) return new ForwardedLaunchOutcome.Unavailable("the running SilverModManager left no launch token");
+        var token = ServerToken.Read(syncFile.TokenPathFor(process.Id));
+        if (token is null) return new ForwardedLaunchOutcome.Unavailable("the running SilverModManager left no access token");
 
-        using var client = new TcpClient();
-        client.NoDelay = true;
+        NetworkStream opened;
         try
         {
             // Not `stop`: a stop asked for early is still delivered to the launch once it is running.
-            await ConnectAsync(client, port, CancellationToken.None);
+            (_, opened) = await OpenAsync(_connectTimeout, CancellationToken.None);
         }
         catch (SocketException e)
         {
-            logger.LogWarning(e, "Failed to connect to main process {ProcessId} on port {Port}", process.Id, port);
+            logger.LogWarning(e, "Failed to connect to main process {ProcessId}", process.Id);
             return new ForwardedLaunchOutcome.Unavailable($"could not connect to the running SilverModManager ({e.Message})");
         }
-        catch (MainProcessNotAccepting e)
+        catch (OperationCanceledException)
         {
-            return new ForwardedLaunchOutcome.Unavailable(e.Message);
+            return new ForwardedLaunchOutcome.Unavailable(ConnectTimeoutMessage(_connectTimeout));
         }
 
-        var serializer = new Serializer(client.GetStream(), provider.GetRequiredService<IEnumerable<IRenderableDefinition>>());
+        using var stream = opened;
+        var serializer = new Serializer(stream, provider.GetRequiredService<IEnumerable<IRenderableDefinition>>());
         var accepted = false;
         try
         {
@@ -280,7 +284,7 @@ public class CliClient(
     {
         try
         {
-            var adaptor = new ClientRendererAdaptor(stream, proxy.Renderer, provider, proxy.Arguments);
+            var adaptor = new ClientRendererAdaptor(stream, proxy.Renderer, provider, proxy.Arguments, proxy.Token);
 
             // The adaptor has no token of its own; closing the stream under it is what ends its read loop.
             await using var abandon = token.Register(stream.Close);

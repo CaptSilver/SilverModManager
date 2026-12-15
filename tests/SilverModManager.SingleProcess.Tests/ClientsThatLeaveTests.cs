@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
 using System.Net.Sockets;
 using FluentAssertions;
 using MemoryPack;
@@ -23,7 +22,7 @@ public sealed class ClientsThatLeaveTests : IDisposable
 {
     private const int Burst = 200;
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("clients-that-leave").FullName;
+    private readonly string _directory = TestScratch.CreateSocketDirectory();
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
@@ -39,16 +38,16 @@ public sealed class ClientsThatLeaveTests : IDisposable
         server.StartCliServerAsync().GetAwaiter().GetResult();
         try
         {
-            var port = new SyncFile(NullLogger<SyncFile>.Instance, syncPath).GetSyncInfo().Port;
+            var socketPath = new SyncFile(NullLogger<SyncFile>.Instance, syncPath).SocketPathFor(Environment.ProcessId);
 
             for (var i = 0; i < Burst; i++)
             {
-                using var tcp = Connect(port);
-                ReadFrame(tcp.GetStream()).Should().BeOfType<VersionHello>();
+                using var peer = FakeMain.ConnectRaw(socketPath);
+                ReadFrame(Stream(peer)).Should().BeOfType<VersionHello>();
             }
 
-            using var last = Connect(port);
-            var stream = last.GetStream();
+            using var last = FakeMain.ConnectRaw(socketPath);
+            var stream = Stream(last);
             ReadFrame(stream).Should().BeOfType<VersionHello>();
             ReadFrame(stream).Should().BeOfType<ProgramArgumentsRequest>();
         }
@@ -59,12 +58,10 @@ public sealed class ClientsThatLeaveTests : IDisposable
         }
     }
 
-    private static TcpClient Connect(int port)
+    private static NetworkStream Stream(Socket socket)
     {
-        var tcp = new TcpClient();
-        tcp.Connect(IPAddress.Loopback, port);
-        tcp.ReceiveTimeout = 3000;
-        return tcp;
+        socket.ReceiveTimeout = 3000;
+        return new NetworkStream(socket);
     }
 
     private static IMessage? ReadFrame(NetworkStream stream)
