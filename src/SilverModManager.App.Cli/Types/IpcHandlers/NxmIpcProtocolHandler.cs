@@ -74,7 +74,7 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
         var parsed = NXMUrl.Parse(url);
 
         // NOTE(erri120): don't log OAuth callbacks, they contain sensitive information
-        if (parsed is not NXMOAuthUrl && parsed is not NXMGogAuthUrl) _logger.LogDebug("Received NXM URL: {Url}", parsed.ToString());
+        if (parsed is not NXMOAuthUrl && parsed is not NXMGogAuthUrl) _logger.LogDebug("Received NXM URL: {Url}", parsed.ForLog);
         else _logger.LogDebug("Received URL of type {Type}", parsed.GetType());
 
         switch (parsed)
@@ -95,7 +95,7 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
                 await HandleCollectionUrl(collectionUrl, cancel);
                 break;
             default:
-                _logger.LogWarning("Unknown NXM URL type: {Url}", parsed);
+                _logger.LogWarning("Unknown NXM URL type: {Url}", parsed.ForLog);
                 break;
         }
     }
@@ -159,7 +159,7 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
 
             if (!list.Select(id => NexusModsCollectionLibraryFile.Load(db, id)).TryGetFirst(x => x.IsValid(), out var collectionFile))
             {
-                var downloadJob = nexusModsLibrary.CreateCollectionDownloadJob(destination, collectionUrl.Collection.Slug, collectionUrl.Revision, CancellationToken.None);
+                var downloadJob = nexusModsLibrary.CreateCollectionDownloadJob(destination, collectionUrl.Collection.Slug, collectionUrl.Revision, cancel);
                 // The handler opens no loadout and the link names no modlist, so only the domain's loadouts can say.
                 var libraryFile = await library.AddDownload(downloadJob, new NxmAcquisition(_cache[domain]));
 
@@ -167,7 +167,7 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
                     throw new InvalidOperationException("The library file is not a NexusModsCollectionLibraryFile");
             }
 
-            var collectionRevision = await nexusModsLibrary.GetOrAddCollectionRevision(collectionFile, collectionUrl.Collection.Slug, collectionUrl.Revision, CancellationToken.None);
+            var collectionRevision = await nexusModsLibrary.GetOrAddCollectionRevision(collectionFile, collectionUrl.Collection.Slug, collectionUrl.Revision, cancel);
 
             _eventBus.Send(new CliMessages.CollectionAddSucceeded(collectionRevision));
         }

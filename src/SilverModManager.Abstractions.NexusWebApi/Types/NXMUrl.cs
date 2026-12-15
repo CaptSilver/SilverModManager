@@ -77,7 +77,7 @@ public class NXMUrl
     {
         if (uri.Scheme != "nxm")
         {
-            throw new ArgumentException($"invalid url \"{uri}\"");
+            throw new ArgumentException($"invalid url \"{WithoutQuery(uri)}\"");
         }
 
         NXMUrl? result = null;
@@ -108,11 +108,30 @@ public class NXMUrl
 
         if (result == null)
         {
-            throw new ArgumentException($"invalid url \"{uri}\"");
+            throw new ArgumentException($"invalid url \"{WithoutQuery(uri)}\"");
         }
 
         result.Query = System.Web.HttpUtility.ParseQueryString(uri.Query);
         return result;
+    }
+
+    /// <summary>
+    /// The link without its query, which is where the download key, expiry, user id and OAuth code and state travel.
+    /// Use this wherever a link is written to a log or an error message.
+    /// </summary>
+    internal static string WithoutQuery(Uri uri) => uri.GetLeftPart(UriPartial.Path);
+
+    /// <summary>
+    /// this link without its query, safe to write to a log or show in an error
+    /// </summary>
+    public string ForLog
+    {
+        get
+        {
+            var full = $"{this}";
+            var query = full.IndexOf('?');
+            return query < 0 ? full : full[..query];
+        }
     }
 
     /// <summary>

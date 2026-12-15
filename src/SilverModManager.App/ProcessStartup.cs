@@ -278,7 +278,7 @@ public static class ProcessStartup
             {
                 if (startupMode.RunAsMain)
                 {
-                    LogMessages.StartingProcess(logger, Environment.ProcessPath, Environment.ProcessId, args);
+                    LogMessages.StartingProcess(logger, Environment.ProcessPath, Environment.ProcessId, CommandLineConfigurator.Redact(args));
 
                     if (launch is not null) return steps.RunLaunch(services, launch).GetAwaiter().GetResult();
 

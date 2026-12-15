@@ -14,7 +14,7 @@ internal static partial class LogMessages
         ILogger logger,
         string? executable,
         int pid,
-        string[] args
+        string args
     );
 
     [LoggerMessage(

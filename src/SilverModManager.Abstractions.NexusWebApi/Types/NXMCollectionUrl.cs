@@ -31,7 +31,7 @@ public class NXMCollectionUrl : NXMUrl
         UrlType = NXMUrlType.Collection;
         if (uri.Segments is not [_, _, _, "revisions/", _])
         {
-            throw new ArgumentException($"invalid nxm url \"{uri}\"");
+            throw new ArgumentException($"invalid nxm url \"{WithoutQuery(uri)}\"");
         }
         Game = uri.Host;
         try
@@ -39,9 +39,9 @@ public class NXMCollectionUrl : NXMUrl
             Slug = CollectionSlug.From(uri.Segments[2].TrimEnd('/'));
             Revision = RevisionNumber.From(ulong.Parse(uri.Segments[4].TrimEnd('/')));
         }
-        catch (FormatException)
+        catch (Exception e) when (e is FormatException or OverflowException)
         {
-            throw new ArgumentException($"invalid nxm url \"{uri}\"");
+            throw new ArgumentException($"invalid nxm url \"{WithoutQuery(uri)}\"");
         }
     }
 

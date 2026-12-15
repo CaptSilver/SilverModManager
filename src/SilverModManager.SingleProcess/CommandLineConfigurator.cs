@@ -273,11 +273,17 @@ public class CommandLineConfigurator
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Exception while running handler {Handler} for `{Uri}`", handler.GetType(), uri);
+            _logger.LogError(e, "Exception while running handler {Handler} for `{Uri}`", handler.GetType(), Redact(uri));
         }
 
         return true;
     }
+
+    /// <summary>
+    /// A link as it may appear in a log: scheme, host and path. The query and fragment are dropped because that is where
+    /// download keys and OAuth codes travel, and the path alone says what the link was for.
+    /// </summary>
+    internal static string Redact(Uri link) => link.GetLeftPart(UriPartial.Path);
 
     private const string Redacted = "\u2026";
 
@@ -290,7 +296,7 @@ public class CommandLineConfigurator
     /// A value that itself starts with '-' is indistinguishable from an option here and is kept; the verbs that take
     /// secrets read them from stdin for that reason.
     /// </remarks>
-    internal static string Redact(string[] args)
+    public static string Redact(string[] args)
     {
         var parts = new List<string>(args.Length);
         var afterSeparator = false;
@@ -298,7 +304,9 @@ public class CommandLineConfigurator
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            if (i == 0 && !arg.StartsWith('-')) parts.Add(arg);
+            // A link handed to the executable by the desktop (`exe nxm://...?key=...`) is the first argument.
+            if (i == 0 && Uri.TryCreate(arg, UriKind.Absolute, out var link) && arg.Contains("://")) parts.Add(Redact(link));
+            else if (i == 0 && !arg.StartsWith('-')) parts.Add(arg);
             else if (afterSeparator) parts.Add(Redacted);
             else if (arg == "--")
             {

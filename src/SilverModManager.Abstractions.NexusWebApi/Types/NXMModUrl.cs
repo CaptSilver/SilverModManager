@@ -33,7 +33,7 @@ public class NXMModUrl : NXMUrl
         UrlType = NXMUrlType.Mod;
         if (uri.Segments is not [_, _, _, "files/", _])
         {
-            throw new ArgumentException($"invalid nxm url \"{uri}\"");
+            throw new ArgumentException($"invalid nxm url \"{WithoutQuery(uri)}\"");
         }
         Game = uri.Host;
         try
@@ -41,9 +41,9 @@ public class NXMModUrl : NXMUrl
             ModId = ModId.From(uint.Parse(uri.Segments[2].TrimEnd('/')));
             FileId = FileId.From(uint.Parse(uri.Segments[4].TrimEnd('/')));
         }
-        catch (FormatException)
+        catch (Exception e) when (e is FormatException or OverflowException)
         {
-            throw new ArgumentException($"invalid nxm url \"{uri}\"");
+            throw new ArgumentException($"invalid nxm url \"{WithoutQuery(uri)}\"");
         }
     }
 

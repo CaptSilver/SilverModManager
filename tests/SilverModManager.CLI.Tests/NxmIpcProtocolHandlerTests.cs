@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -31,18 +32,52 @@ public class NxmIpcProtocolHandlerTests
     private readonly IEventBus _events = Substitute.For<IEventBus>();
     private readonly ILoginManager _login = Substitute.For<ILoginManager>();
 
-    private NxmIpcProtocolHandler Handler()
+    private NxmIpcProtocolHandler Handler(ILogger<NxmIpcProtocolHandler>? logger = null)
     {
         var services = Substitute.For<IServiceProvider>();
         services.GetService(typeof(IEventBus)).Returns(_events);
         var oauth = new OAuth(Substitute.For<IJobMonitor>(), NullLogger<OAuth>.Instance, new HttpClient(), Substitute.For<IIDGenerator>(), Substitute.For<IOSInterop>(), Substitute.For<ISettingsManager>());
-        return new NxmIpcProtocolHandler(services, NullLogger<NxmIpcProtocolHandler>.Instance, oauth, Substitute.For<IClient>(), Substitute.For<IGameDomainToGameIdMappingCache>(), _login);
+        return new NxmIpcProtocolHandler(services, logger ?? NullLogger<NxmIpcProtocolHandler>.Instance, oauth, Substitute.For<IClient>(), Substitute.For<IGameDomainToGameIdMappingCache>(), _login);
     }
 
     private void NexusIsDown()
     {
         _login.GetUserInfoAsync(Arg.Any<CancellationToken>()).Throws(new HttpRequestException("Connection refused"));
         _login.GetIsUserLoggedInAsync(Arg.Any<CancellationToken>()).Throws(new HttpRequestException("Connection refused"));
+    }
+
+    private sealed class LineLog : ILogger<NxmIpcProtocolHandler>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add(formatter(state, exception) + exception);
+    }
+
+    [Theory]
+    [InlineData("nxm://skyrim/mods/123/files/456?key=secret&expires=1676541088&user_id=12345")]
+    [InlineData("nxm://skyrim/collections/slug/revisions/42?key=secret&expires=1676541088")]
+    public async Task ALinksDownloadKeyNeverReachesTheLog(string link)
+    {
+        NexusIsDown();
+        var log = new LineLog();
+
+        await Handler(log).Handle(link, CancellationToken.None);
+
+        log.Lines.Should().NotBeEmpty();
+        log.Lines.Should().AllSatisfy(line => line.Should().NotContain("secret").And.NotContain("1676541088"));
+    }
+
+    [Fact]
+    public async Task ALinkThatIsRefusedAsInvalidNamesNoQueryValues()
+    {
+        var act = async () => await Handler().Handle("nxm://skyrim/mods/oops/files/456?key=secret", CancellationToken.None);
+
+        (await act.Should().ThrowAsync<ArgumentException>()).Which.Message.Should().NotContain("secret");
     }
 
     private IFailureReason TheFailure<TMessage>(Func<TMessage, IFailureReason> reason) where TMessage : class, IEventBusMessage

@@ -68,4 +68,34 @@ public class NXMModUrlTests
     {
         url.Invoking(NXMUrl.Parse).Should().Throw<ArgumentException>();
     }
+
+    [Theory]
+    [InlineData("nxm://skyrim/mods/99999999999/files/1")]
+    [InlineData("nxm://skyrim/mods/1/files/99999999999")]
+    [InlineData("nxm://skyrim/collections/slug/revisions/99999999999999999999999")]
+    public void RejectsIdsTooLargeForTheirType(string url)
+    {
+        url.Invoking(NXMUrl.Parse).Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("notnxm://skyrim/mods/123/files/456?key=secret")]
+    [InlineData("nxm://skyrim/mods/notanumber/files/456?key=secret&expires=1")]
+    [InlineData("nxm://skyrim/collections/slug/revisions/x?key=secret")]
+    [InlineData("nxm://skyrim/invalid/123/files/456?key=secret")]
+    [InlineData("nxm://oauth/other?code=secret")]
+    public void RejectionMessagesLeaveTheQueryOut(string url)
+    {
+        url.Invoking(NXMUrl.Parse).Should().Throw<ArgumentException>().Which.Message.Should().NotContain("secret");
+    }
+
+    [Theory]
+    [InlineData("nxm://skyrim/mods/123/files/456?key=secret&expires=1676541088&user_id=12345", "nxm://skyrim/mods/123/files/456")]
+    [InlineData("nxm://skyrim/collections/slug/revisions/42?key=secret", "nxm://skyrim/collections/slug/revisions/42")]
+    [InlineData("nxm://oauth/callback?code=secret&state=secret", "nxm://oauth/callback")]
+    [InlineData("nxm://skyrim/mods/123/files/456", "nxm://skyrim/mods/123/files/456")]
+    public void TheLogFormHasNoQuery(string url, string expected)
+    {
+        NXMUrl.Parse(url).ForLog.Should().Be(expected);
+    }
 }

@@ -26,7 +26,7 @@ public class NXMOAuthUrl : NXMUrl
     {
         UrlType = NXMUrlType.OAuth;
         if (uri.Segments is not [_, "callback"])
-            throw new ArgumentException($"invalid nxm url \"{uri}\"");
+            throw new ArgumentException($"invalid nxm url \"{WithoutQuery(uri)}\"");
     }
 
     /// <summary>
