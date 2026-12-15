@@ -44,15 +44,20 @@ public sealed class JsonStorageBackend : IStorageBackend
     }
 
     // The failure logs name the type and the file only: a settings value or file may hold a secret, and a log is read by more people than the file.
-    private void Serialize<T>(Stream stream, T value, AbsolutePath configPath) where T : class
+    private bool Serialize<T>(Stream stream, T value, AbsolutePath configPath) where T : class
     {
         try
         {
             JsonSerializer.Serialize(stream, value, _jsonOptions.Value);
+            stream.Flush();
+            // Without this the rename can reach the disk before the data does, and a power cut leaves an empty file under the real name.
+            if (stream is FileStream fileStream) fileStream.Flush(flushToDisk: true);
+            return true;
         }
         catch (Exception e)
         {
             _logger.LogError(e, "Exception while serializing `{Type}` to `{ConfigPath}`", typeof(T), configPath);
+            return false;
         }
     }
 
@@ -74,8 +79,23 @@ public sealed class JsonStorageBackend : IStorageBackend
     public void Save<T>(T value, string? key) where T : class, ISettings, new()
     {
         var configPath = GetConfigPath<T>(key);
-        using var stream = configPath.Open(FileMode.Create, FileAccess.ReadWrite, FileShare.None);
-        Serialize(stream, value, configPath);
+
+        // Write beside the target and rename over it, so a failed or interrupted save leaves the previous file intact.
+        var temp = configPath.Parent.Combine($"{configPath.FileName}.tmp-{Guid.NewGuid():N}");
+        try
+        {
+            bool serialized;
+            using (var stream = temp.Open(FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                serialized = Serialize(stream, value, configPath);
+            }
+
+            if (serialized) temp.FileSystem.MoveFile(temp, configPath, overwrite: true);
+        }
+        finally
+        {
+            if (temp.FileExists) temp.Delete();
+        }
     }
 
     /// <inheritdoc/>
