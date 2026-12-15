@@ -42,7 +42,11 @@ internal static unsafe class NativeComparators
     
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static IntPtr GlobalCompareName(IntPtr state) 
-        => Marshal.StringToHGlobalAnsi("GlobalCompare");
+        => ComparatorName();
+
+    private static readonly IntPtr s_name = Marshal.StringToHGlobalAnsi("GlobalCompare");
+
+    internal static IntPtr ComparatorName() => s_name;
     
     
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

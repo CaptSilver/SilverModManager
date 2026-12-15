@@ -25,6 +25,7 @@
     </ItemGroup>
     <ItemGroup>
         <InternalsVisibleTo Include="SilverModManager.DataModel.Tests" />
+        <InternalsVisibleTo Include="SilverModManager.MnemonicDB.Tests" />
         <InternalsVisibleTo Include="SilverModManager.Games.Generic.Tests" />
         <InternalsVisibleTo Include="SilverModManager.Games.Larian.Tests" />
     </ItemGroup>

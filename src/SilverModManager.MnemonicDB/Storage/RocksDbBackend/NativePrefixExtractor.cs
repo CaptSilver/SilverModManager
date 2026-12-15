@@ -13,11 +13,41 @@ public static class NativePrefixExtractor
 {
     private const int PrefixSize = 8;
 
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe IntPtr TransformFunc(IntPtr state, IntPtr key, UIntPtr length, UIntPtr* prefixLen)
+    internal const int SlotsPerThread = 64;
+
+    // RocksDB's slice transform returns a pointer and never frees it, so the result has to
+    // outlive the call. Each thread cycles through a small ring of pinned slots instead of
+    // allocating a block per key. A result stays valid for the next SlotsPerThread - 1
+    // Transform calls on the same thread. RocksDB's prefix seek and MultiGet paths hold up to
+    // 32 results at once; the filter builders hold one. prefix_same_as_start holds one result
+    // for a whole scan, which no ring size covers, so that option must not be set.
+    private sealed unsafe class PrefixRing
     {
-        *prefixLen = PrefixSize;
-        var result = Marshal.AllocHGlobal(PrefixSize);
+        private readonly ulong[] _slots = GC.AllocateUninitializedArray<ulong>(SlotsPerThread, pinned: true);
+        private readonly ulong* _base;
+        private int _next;
+
+        public PrefixRing()
+        {
+            _base = (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_slots));
+        }
+
+        public ulong* Write(ulong value)
+        {
+            var slot = _base + _next;
+            *slot = value;
+            _next = (_next + 1) & (SlotsPerThread - 1);
+            return slot;
+        }
+    }
+
+    [ThreadStatic]
+    private static PrefixRing? t_ring;
+
+    private static readonly IntPtr s_name = Marshal.StringToHGlobalAnsi("ExtractorV1");
+
+    internal static unsafe ulong Pack(byte* key)
+    {
         var prefix = (*((KeyPrefix*)key));
         var indexType = prefix.Index;
 
@@ -54,10 +84,17 @@ public static class NativePrefixExtractor
                 outVal |= prefix.Upper & 0x000000FFFFFFFFFF;
                 break;
         }
-        
-        ((ulong*)result)[0] = outVal;
-        
-        return result;
+
+        return outVal;
+    }
+
+    internal static unsafe ulong* WritePrefix(byte* key) => (t_ring ??= new PrefixRing()).Write(Pack(key));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe IntPtr TransformFunc(IntPtr state, IntPtr key, UIntPtr length, UIntPtr* prefixLen)
+    {
+        *prefixLen = PrefixSize;
+        return (IntPtr)WritePrefix((byte*)key);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -70,7 +107,9 @@ public static class NativePrefixExtractor
     private static void DestructorFunc(IntPtr state) { }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static IntPtr NameFunc() => Marshal.StringToHGlobalAnsi("ExtractorV1");
+    private static IntPtr NameFunc(IntPtr state) => ExtractorName();
+
+    internal static IntPtr ExtractorName() => s_name;
     
     /// <summary>
     /// Get the function pointer for the method of the given name
@@ -90,7 +129,7 @@ public static class NativePrefixExtractor
         inDomainPtr = &InDomain;
         delegate* unmanaged[Cdecl]<IntPtr, IntPtr, UIntPtr, byte> inRangePtr;
         inRangePtr = &InRange;
-        delegate* unmanaged[Cdecl]<IntPtr> namePtr;
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr> namePtr;
         namePtr = &NameFunc;
         
         
