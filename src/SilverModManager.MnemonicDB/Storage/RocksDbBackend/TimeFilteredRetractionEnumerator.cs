@@ -35,7 +35,14 @@ namespace SilverModManager.MnemonicDB.Storage.RocksDbBackend
             _nextExtraCache = new PtrCache();
         }
 
-        public void Dispose() => _inner.Dispose();
+        public void Dispose()
+        {
+            _keyCache.Dispose();
+            _extraCache.Dispose();
+            _nextKeyCache.Dispose();
+            _nextExtraCache.Dispose();
+            _inner.Dispose();
+        }
 
         public bool MoveNext<TSliceDescriptor>(TSliceDescriptor descriptor, bool useHistory = false)
             where TSliceDescriptor : ISliceDescriptor, allows ref struct
@@ -45,8 +52,8 @@ namespace SilverModManager.MnemonicDB.Storage.RocksDbBackend
                 // If we have a peeked datom from a previous iteration, swap it in.
                 if (_isNextSet)
                 {
-                    _keyCache.Swap(_nextKeyCache);
-                    _extraCache.Swap(_nextExtraCache);
+                    _keyCache.Swap(ref _nextKeyCache);
+                    _extraCache.Swap(ref _nextExtraCache);
                     _isNextSet = false;
                 }
                 else

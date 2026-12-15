@@ -23,8 +23,15 @@ public abstract class ADatomsIndex<TRefEnumerator> : IDatomsIndex, IRefDatomEnum
     public IndexSegment Datoms<TDescriptor>(TDescriptor descriptor) where TDescriptor : ISliceDescriptor
     {
         using var builder = new IndexSegmentBuilder(AttributeCache);
-        using var iterator = GetRefDatomEnumerator(descriptor is SliceDescriptor);
-        builder.AddRange(iterator, descriptor);
+        var iterator = GetRefDatomEnumerator(descriptor is SliceDescriptor);
+        try
+        {
+            builder.AddRange(ref iterator, descriptor);
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
         return builder.Build();
     }
     
@@ -85,8 +92,15 @@ public abstract class ADatomsIndex<TRefEnumerator> : IDatomsIndex, IRefDatomEnum
     public virtual EntitySegment GetEntitySegment(IDb db, EntityId entityId)
     {
         using var builder = new IndexSegmentBuilder(AttributeCache);
-        using var iterator = GetRefDatomEnumerator();
-        builder.AddRange(iterator, SliceDescriptor.Create(entityId));
+        var iterator = GetRefDatomEnumerator();
+        try
+        {
+            builder.AddRange(ref iterator, SliceDescriptor.Create(entityId));
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
         var avSegment = AVSegment.Build(builder);
         return new EntitySegment(entityId, new AVSegment(avSegment), db);
     }
@@ -95,8 +109,15 @@ public abstract class ADatomsIndex<TRefEnumerator> : IDatomsIndex, IRefDatomEnum
     {
         var slice = SliceDescriptor.Create(attrId, entityId);
         using var builder = new IndexSegmentBuilder(AttributeCache);
-        using var iterator = GetRefDatomEnumerator();
-        builder.AddRange(iterator, slice);
+        var iterator = GetRefDatomEnumerator();
+        try
+        {
+            builder.AddRange(ref iterator, slice);
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
         return new EntityIds { Data = EntityIds.Build(builder) };
     }
     
@@ -108,16 +129,30 @@ public abstract class ADatomsIndex<TRefEnumerator> : IDatomsIndex, IRefDatomEnum
     public IndexSegment ReferencesTo(EntityId eid)
     {
         using var builder = new IndexSegmentBuilder(AttributeCache);
-        using var iterator = GetRefDatomEnumerator();
-        builder.AddRange(iterator, SliceDescriptor.CreateReferenceTo(eid));
+        var iterator = GetRefDatomEnumerator();
+        try
+        {
+            builder.AddRange(ref iterator, SliceDescriptor.CreateReferenceTo(eid));
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
         return builder.Build();
     }
 
     public IndexSegment Datoms(TxId txId)
     {
         using var builder = new IndexSegmentBuilder(AttributeCache);
-        using var iterator = GetRefDatomEnumerator();
-        builder.AddRange(iterator, SliceDescriptor.Create(txId));
+        var iterator = GetRefDatomEnumerator();
+        try
+        {
+            builder.AddRange(ref iterator, SliceDescriptor.Create(txId));
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
         return builder.Build();
     }
 

@@ -164,9 +164,12 @@ public readonly struct IndexSegmentBuilder : IIndexSegmentBuilder, IDisposable
     }
     
     /// <summary>
-    /// Adds all the items from the enumerator to the segment
+    /// Adds all the items from the enumerator to the segment. The enumerator is passed by
+    /// reference because enumerators are structs that allocate native caches while moving; a
+    /// copy would leave those allocations out of the caller's reach, so the caller could not
+    /// dispose them.
     /// </summary>
-    public void AddRange<TEnumerator, TDescriptor>(TEnumerator enumerator, TDescriptor descriptor) 
+    public void AddRange<TEnumerator, TDescriptor>(ref TEnumerator enumerator, TDescriptor descriptor) 
         where TEnumerator : IRefDatomEnumerator
         where TDescriptor : ISliceDescriptor, allows ref struct
     {

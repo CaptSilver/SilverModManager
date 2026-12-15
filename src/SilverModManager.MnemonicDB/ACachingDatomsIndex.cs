@@ -39,8 +39,15 @@ public abstract class ACachingDatomsIndex<TRefEnumerator> :
         public override Memory<byte> GetBytes(EntityId key)
         {
             var builder = new IndexSegmentBuilder(parent.AttributeCache);
-            using var iterator = parent.GetRefDatomEnumerator();
-            builder.AddRange(iterator, SliceDescriptor.Create(key));
+            var iterator = parent.GetRefDatomEnumerator();
+            try
+            {
+                builder.AddRange(ref iterator, SliceDescriptor.Create(key));
+            }
+            finally
+            {
+                iterator.Dispose();
+            }
             return AVSegment.Build(builder);
         }
 
@@ -63,8 +70,15 @@ public abstract class ACachingDatomsIndex<TRefEnumerator> :
         public override Memory<byte> GetBytes((AttributeId A, EntityId E) key)
         {
             var builder = new IndexSegmentBuilder(parent.AttributeCache);
-            using var iterator = parent.GetRefDatomEnumerator();
-            builder.AddRange(iterator, SliceDescriptor.Create(key.A, key.E));
+            var iterator = parent.GetRefDatomEnumerator();
+            try
+            {
+                builder.AddRange(ref iterator, SliceDescriptor.Create(key.A, key.E));
+            }
+            finally
+            {
+                iterator.Dispose();
+            }
             return EntityIds.Build(builder);
         }
 

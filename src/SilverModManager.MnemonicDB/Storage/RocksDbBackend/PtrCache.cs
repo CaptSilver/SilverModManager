@@ -42,9 +42,10 @@ public unsafe struct PtrCache : IDisposable
     }
 
     /// <summary>
-    /// Swap the contents of this cache with another cache
+    /// Swap the contents of this cache with another cache. PtrCache is a struct, so the other cache
+    /// has to be passed by reference or the swap would only change a copy.
     /// </summary>
-    public void Swap(PtrCache other)
+    public void Swap(ref PtrCache other)
     {
         var tmpData = _rawData;
         var tmpFullSize = _fullSize;
