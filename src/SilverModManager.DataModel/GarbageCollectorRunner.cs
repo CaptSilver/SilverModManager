@@ -22,11 +22,12 @@ public class GarbageCollectorRunner(ISettingsManager settings, NxFileStore store
     private readonly IDeploymentPlanStore _plans = plans;
     private readonly IReadOnlySet<DeploymentBackendId> _stagingBackends = backends.Where(b => b.UsesLooseStaging).Select(b => b.Id).ToHashSet();
     private readonly IReadOnlyDictionary<DeploymentBackendId, IDeploymentBackend> _backends = backends.ToDictionary(b => b.Id);
+    private readonly IReadOnlyDictionary<DeploymentBackendId, IMountingDeploymentBackend> _mountingBackends = backends.OfType<IMountingDeploymentBackend>().ToDictionary(b => b.Id);
 
     /// <inheritdoc />
     public void Run()
     {
-        RunGarbageCollector.Do(logger, _settings.ArchiveLocations, _store, _connection, _stagingStore, _plans, _stagingBackends, StoreLookup());
+        RunGarbageCollector.Do(logger, _settings.ArchiveLocations, _store, _connection, _stagingStore, _plans, _stagingBackends, StoreLookup(), _mountingBackends);
     }
 
     // Asks the backend that deploys a folder which store its files link from, at the folder's location as the

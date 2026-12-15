@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.GC;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Deployment;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
 using SilverModManager.DataModel;
 using SilverModManager.Deployment.Staging;
 using NSubstitute;
@@ -143,6 +144,49 @@ public class StagingLivenessTests(IServiceProvider serviceProvider, ISettingsMan
         _staging.Contains(installation, legacy).Should().BeTrue("a row without an identity is an xxHash3 row");
         _staging.Contains(installation, migrated).Should().BeTrue();
         _staging.Contains(installation, unrelated).Should().BeFalse("the SHA-1 row names nothing in the staging store");
+    }
+
+    [Fact]
+    public async Task SweepKeepsFilesAMountManifestServesAndSweepsTheRest()
+    {
+        var loadout = await CreateLoadout();
+        var installation = loadout.InstallationId;
+        var served = Hash("mount served");
+        var servedReal = Hash("mount serves the real file");
+        var hidden = Hash("mount hides this");
+        var unnamed = Hash("no manifest row");
+        var root = new GamePath(LocationId.Game, "mods");
+
+        // The mod was removed from every loadout while the mount was up, so only the manifest still names the files.
+        using (var tx = Connection.BeginTransaction())
+        {
+            _plans.Write(tx, Connection.Db, installation, root, StagingBackend, chosen: false);
+            await tx.Commit();
+        }
+        await _fileStore.BackupFiles([
+            new ArchivedFileEntry(new MemoryStreamFactory("served", new MemoryStream(Encoding.UTF8.GetBytes("mount served"))), served, Size.FromLong(12)),
+            new ArchivedFileEntry(new MemoryStreamFactory("servedReal", new MemoryStream(Encoding.UTF8.GetBytes("mount serves the real file"))), servedReal, Size.FromLong(26)),
+            new ArchivedFileEntry(new MemoryStreamFactory("hidden", new MemoryStream(Encoding.UTF8.GetBytes("mount hides this"))), hidden, Size.FromLong(16)),
+            new ArchivedFileEntry(new MemoryStreamFactory("unnamed", new MemoryStream(Encoding.UTF8.GetBytes("no manifest row"))), unnamed, Size.FromLong(15)),
+        ]);
+        foreach (var hash in new[] { served, servedReal, hidden, unnamed }) await _staging.Ensure(installation, hash);
+
+        var mounting = Substitute.For<IMountingDeploymentBackend>();
+        mounting.Id.Returns(StagingBackend);
+        mounting.Manifest(installation, Arg.Any<GamePath>(), Arg.Any<IDb>()).Returns(new MountManifestView(root,
+        [
+            new MountManifestRow(new GamePath(LocationId.Game, "mods/served"), served, Size.FromLong(12), null, false, null),
+            new MountManifestRow(new GamePath(LocationId.Game, "mods/real"), servedReal, Size.FromLong(26), servedReal, false, DateTimeOffset.UnixEpoch),
+            new MountManifestRow(new GamePath(LocationId.Game, "mods/hidden"), hidden, Size.FromLong(16), hidden, true, null),
+        ]));
+
+        RunGarbageCollector.Do(_logger, _dataModelSettings.ArchiveLocations, _fileStore, Connection, _staging, _plans,
+            new HashSet<DeploymentBackendId> { StagingBackend }, null, new Dictionary<DeploymentBackendId, IMountingDeploymentBackend> { [StagingBackend] = mounting });
+
+        _staging.Contains(installation, served).Should().BeTrue("the mount opens it from the store on every read");
+        _staging.Contains(installation, servedReal).Should().BeFalse("the real file serves it, so no staged copy is read");
+        _staging.Contains(installation, hidden).Should().BeFalse("a hidden row serves nothing");
+        _staging.Contains(installation, unnamed).Should().BeFalse("no loadout, disk state or manifest row names it");
     }
 
     [Fact]
