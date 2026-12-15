@@ -137,7 +137,7 @@ public class CopyDeploymentBackendTests(ITestOutputHelper helper) : AStubbedGame
         var act = async () => await backend.Backup(context, nodes);
 
         // No Debug.Assert in front of it: the throw is the guard, so nothing is archived under a key that is not its xxHash3.
-        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("Sha1");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().ContainEquivalentOf("Sha1");
         (await FileStore.HaveFile(FileIdentity.XxHash3(Encoding.UTF8.GetBytes("vanilla").xxHash3()))).Should().BeFalse();
     }
 }

@@ -72,7 +72,11 @@ public sealed class CopyDeploymentBackend : IDeploymentBackend
         // TODO: This may be slow for very large games when other games/mods already exist.
         // Backup the files that are new or changed
         var archivedFiles = new ConcurrentBag<ArchivedFileEntry>();
-        var pinnedFileHashes = new ConcurrentBag<FileIdentity>();
+        var toRoot = new ConcurrentBag<FileIdentity>();
+        // Nothing refers to a freshly packed copy until GameBackedUpFile.Root commits, and a collection that marks in
+        // between would drop it before the apply deletes or overwrites the original. Each file is pinned before the
+        // store is asked about it and the pins are released once the roots are committed.
+        var pins = new ConcurrentBag<IDisposable>();
 
         var backupNodes = nodes.Where(static item => item.Value.Actions.HasFlag(Actions.BackupFile)).ToList();
         long filesChecked = 0;
@@ -82,52 +86,59 @@ public sealed class CopyDeploymentBackend : IDeploymentBackend
         // Bytes only advance once a file is archived, so a file already in the store counts as done right away.
         long bytesAccountedFor = 0;
 
-        await Parallel.ForEachAsync(backupNodes, async (item, _) =>
-            {
-                var (gamePath, node) = item;
-
-                var path = installation.Locations.ToAbsolutePath(gamePath);
-                Debug.Assert(node.HaveDisk, "Node must have a disk entry to backup");
-
-                // The store is keyed by xxHash3, so a disk part of another kind throws here instead of being archived
-                // under a key that does not describe its bytes. A node the plan marks for backup has been read by then.
-                var diskIdentity = node.Disk.Identity;
-                if (await _fileStore.HaveFile(diskIdentity))
-                {
-                    // Already stored, but possibly only because something else referred to it for a while; the
-                    // backup's pin is what keeps it once that goes.
-                    pinnedFileHashes.Add(diskIdentity);
-                    context.Job?.ReportProgress(SyncPhases.BackingUp, Interlocked.Increment(ref filesChecked), totalFiles, Interlocked.Add(ref bytesAccountedFor, (long)node.Disk.Size.Value), totalBytes);
-                    return;
-                }
-                
-                var archivedFile = new ArchivedFileEntry(new NativeFileStreamFactory(path), diskIdentity, node.Disk.Size);
-
-                archivedFiles.Add(archivedFile);
-                
-                // TODO: We should only pin game files, not override files as well.
-                // This check does not work as intended because the winning files is going to be a Loadout one, not a game one.
-                // if (node.SourceItemType == LoadoutSourceItemType.Game)
-                pinnedFileHashes.Add(archivedFile.Identity);
-                context.Job?.ReportProgress(SyncPhases.BackingUp, Interlocked.Increment(ref filesChecked), totalFiles, Interlocked.Read(ref bytesAccountedFor), totalBytes);
-            }
-        );
-
-        // PERFORMANCE: We deduplicate above with the HaveFile call.
-        // The archive is written in one pass; the store reports how far it is, which fills the part of the bar the
-        // files it already had did not.
-        if (!archivedFiles.IsEmpty)
+        try
         {
-            _logger.LogInformation("Archiving {Count} files ({Size}) into the file store", archivedFiles.Count,
-                BackupOverflow.FormatSize(Size.FromLong(archivedFiles.Sum(static file => (long)file.Size.Value))));
+            await Parallel.ForEachAsync(backupNodes, async (item, _) =>
+                {
+                    var (gamePath, node) = item;
+
+                    var path = installation.Locations.ToAbsolutePath(gamePath);
+                    Debug.Assert(node.HaveDisk, "Node must have a disk entry to backup");
+
+                    // The store is keyed by xxHash3, so a disk part of another kind throws here instead of being archived
+                    // under a key that does not describe its bytes. A node the plan marks for backup has been read by then.
+                    var diskIdentity = node.Disk.Identity;
+                    pins.Add(FileStorePins.Pin(diskIdentity));
+                    if (await _fileStore.HaveFile(diskIdentity))
+                    {
+                        // Already stored, but possibly only because something else referred to it for a while; the
+                        // backup's pin is what keeps it once that goes.
+                        toRoot.Add(diskIdentity);
+                        context.Job?.ReportProgress(SyncPhases.BackingUp, Interlocked.Increment(ref filesChecked), totalFiles, Interlocked.Add(ref bytesAccountedFor, (long)node.Disk.Size.Value), totalBytes);
+                        return;
+                    }
+                
+                    var archivedFile = new ArchivedFileEntry(new NativeFileStreamFactory(path), diskIdentity, node.Disk.Size);
+
+                    archivedFiles.Add(archivedFile);
+                
+                    // TODO: We should only pin game files, not override files as well.
+                    // This check does not work as intended because the winning files is going to be a Loadout one, not a game one.
+                    // if (node.SourceItemType == LoadoutSourceItemType.Game)
+                    toRoot.Add(archivedFile.Identity);
+                    context.Job?.ReportProgress(SyncPhases.BackingUp, Interlocked.Increment(ref filesChecked), totalFiles, Interlocked.Read(ref bytesAccountedFor), totalBytes);
+                }
+            );
+
+            // PERFORMANCE: We deduplicate above with the HaveFile call.
+            // The archive is written in one pass; the store reports how far it is, which fills the part of the bar the
+            // files it already had did not.
+            if (!archivedFiles.IsEmpty)
+            {
+                _logger.LogInformation("Archiving {Count} files ({Size}) into the file store", archivedFiles.Count,
+                    BackupOverflow.FormatSize(Size.FromLong(archivedFiles.Sum(static file => (long)file.Size.Value))));
+            }
+
+            var packProgress = new BackupPackProgress(context.Job, _logger, totalFiles, totalBytes, Interlocked.Read(ref bytesAccountedFor));
+            await _fileStore.BackupFiles(archivedFiles, deduplicate: false, progress: packProgress);
+            context.Job?.ReportProgress(SyncPhases.BackingUp, totalFiles, totalFiles, totalBytes, totalBytes);
+
+            await GameBackedUpFile.Root(_connection, installMetadataId, toRoot);
         }
-
-        var packProgress = new BackupPackProgress(context.Job, _logger, totalFiles, totalBytes, Interlocked.Read(ref bytesAccountedFor));
-        await _fileStore.BackupFiles(archivedFiles, deduplicate: false, progress: packProgress);
-        context.Job?.ReportProgress(SyncPhases.BackingUp, totalFiles, totalFiles, totalBytes, totalBytes);
-
-        // Pin the files to avoid garbage collection.
-        await GameBackedUpFile.Root(_connection, installMetadataId, pinnedFileHashes);
+        finally
+        {
+            foreach (var pin in pins) pin.Dispose();
+        }
     }
 
     /// <inheritdoc />

@@ -408,26 +408,37 @@ public partial class ALoadoutSynchronizer
     private async Task RootStoredFilesBeingReplaced(DeploymentContext context)
     {
         List<FileIdentity>? toRoot = null;
+        // The bytes are in the store but nothing roots them until the transaction below commits, so a collection that
+        // marks in between would drop them. Pinned as each key is resolved, released after the commit.
+        var pins = new List<IDisposable>();
         Dictionary<GamePath, SyncNodePart>? initial = null;
         Dictionary<string, GameFileRecord>? listed = null;
-        foreach (var (path, node) in context.SyncTree)
+        try
         {
-            if (!node.HaveDisk || !node.Actions.HasFlag(Actions.DeleteFromDisk) || node.Actions.HasFlag(Actions.BackupFile)) continue;
-            if (!node.Signature.HasFlag(Signature.DiskArchived)) continue;
+            foreach (var (path, node) in context.SyncTree)
+            {
+                if (!node.HaveDisk || !node.Actions.HasFlag(Actions.DeleteFromDisk) || node.Actions.HasFlag(Actions.BackupFile)) continue;
+                if (!node.Signature.HasFlag(Signature.DiskArchived)) continue;
 
-            initial ??= InitialDiskState(context.MetadataId);
-            if (!IsGameOwnBytes(_identityResolver, context.Installation, path, node.Disk, !node.Signature.HasFlag(Signature.DiskEqualsPrev), initial, ref listed)) continue;
+                initial ??= InitialDiskState(context.MetadataId);
+                if (!IsGameOwnBytes(_identityResolver, context.Installation, path, node.Disk, !node.Signature.HasFlag(Signature.DiskEqualsPrev), initial, ref listed)) continue;
 
-            var key = node.Disk.Identity.Kind == HashKind.XxHash3
-                ? node.Disk.Identity
-                : await _identityResolver.StoreKeyAsync(_fileStore, node.Disk.Identity, node.Disk.Size);
-            if (key is not { } storeKey) continue;
+                var key = node.Disk.Identity.Kind == HashKind.XxHash3
+                    ? node.Disk.Identity
+                    : await _identityResolver.StoreKeyAsync(_fileStore, node.Disk.Identity, node.Disk.Size);
+                if (key is not { } storeKey) continue;
 
-            Logger.LogInformation("Rooting the stored copy {Key} of {Path}: the apply replaces it without a backup because the store already holds the bytes", storeKey, path);
-            (toRoot ??= []).Add(storeKey);
+                pins.Add(FileStorePins.Pin(storeKey));
+                Logger.LogInformation("Rooting the stored copy {Key} of {Path}: the apply replaces it without a backup because the store already holds the bytes", storeKey, path);
+                (toRoot ??= []).Add(storeKey);
+            }
+
+            if (toRoot is not null) await GameBackedUpFile.Root(Connection, context.MetadataId, toRoot);
         }
-
-        if (toRoot is not null) await GameBackedUpFile.Root(Connection, context.MetadataId, toRoot);
+        finally
+        {
+            foreach (var pin in pins) pin.Dispose();
+        }
     }
 
     private Dictionary<GamePath, SyncNodePart> InitialDiskState(GameInstallMetadataId metadataId)
