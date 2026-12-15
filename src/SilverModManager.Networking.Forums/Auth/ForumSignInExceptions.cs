@@ -1,3 +1,4 @@
+using SilverModManager.Networking.HttpDownloader;
 using SilverModManager.Sdk.Errors;
 
 namespace SilverModManager.Networking.Forums.Auth;
@@ -48,4 +49,20 @@ public sealed class NotSignedInException(string siteName) : UserFacingException(
 public sealed class SignInAgainException(string siteName) : UserFacingException($"Your {MarkdownText.Inline(siteName)} session expired. Sign in again, then download again.")
 {
     public override string Title => "Sign in again";
+}
+
+/// <summary>
+/// The token endpoint did not give an answer about the token: it was down, busy, rate-limiting, or sent something
+/// that is not a token reply. The stored token is untouched, so asking again later may work. Implements
+/// <see cref="IRetryAfter"/> so a lookup that hits it is retried instead of failing for good.
+/// </summary>
+public sealed class ForumUnavailableException(string siteName, Exception? inner = null)
+    : UserFacingException($"{MarkdownText.Inline(siteName)} isn't answering sign-in requests right now. Try again in a moment.", inner), IRetryAfter
+{
+    public override string Title => "Sign-in unavailable";
+
+    /// <summary>
+    /// Zero: the retry loop's own backoff decides how long to wait.
+    /// </summary>
+    public TimeSpan RetryAfter => TimeSpan.Zero;
 }

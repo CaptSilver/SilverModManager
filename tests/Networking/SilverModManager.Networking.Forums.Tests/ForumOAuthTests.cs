@@ -176,12 +176,63 @@ public class ForumOAuthTests
     [Theory]
     [InlineData(HttpStatusCode.BadRequest)]
     [InlineData(HttpStatusCode.Unauthorized)]
-    [InlineData(HttpStatusCode.InternalServerError)]
     public async Task ARefusedRefreshReturnsNull(HttpStatusCode status)
     {
         _handler.Reply(status, """{"error":"invalid_grant"}""");
 
         (await Create().Refresh(ForumSite.LoversLab, "old-refresh", CancellationToken.None)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task ARefreshTheForumCouldNotAnswerThrowsInsteadOfReportingARefusal(HttpStatusCode status)
+    {
+        _handler.Reply(status, "{}");
+
+        await Create().Invoking(o => o.Refresh(ForumSite.LoversLab, "old-refresh", CancellationToken.None))
+            .Should().ThrowAsync<ForumUnavailableException>()
+            .WithMessage("LoversLab isn't answering sign-in requests right now. Try again in a moment.");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task AnOutageDuringRefreshKeepsTheStoredToken(HttpStatusCode status)
+    {
+        var expired = Expired();
+        _caches[ForumSite.LoversLab].Token = expired;
+        _handler.Reply(status, "{}");
+
+        await Create().Invoking(o => o.GetUsableToken(ForumSite.LoversLab, CancellationToken.None))
+            .Should().ThrowAsync<ForumUnavailableException>();
+
+        _caches[ForumSite.LoversLab].Token.Should().Be(expired);
+    }
+
+    [Fact]
+    public async Task ARefreshReplyThatIsNotATokenReplyKeepsTheStoredToken()
+    {
+        var expired = Expired();
+        _caches[ForumSite.LoversLab].Token = expired;
+        _handler.Reply(HttpStatusCode.OK, "<html>maintenance</html>");
+
+        await Create().Invoking(o => o.GetUsableToken(ForumSite.LoversLab, CancellationToken.None))
+            .Should().ThrowAsync<ForumUnavailableException>();
+
+        _caches[ForumSite.LoversLab].Token.Should().Be(expired);
+    }
+
+    [Fact]
+    public async Task ACodeExchangeTheForumCouldNotAnswerSaysSoInsteadOfReportingARefusal()
+    {
+        _handler.Reply(HttpStatusCode.ServiceUnavailable, "{}");
+
+        await Create().Invoking(o => o.ExchangeCode(ForumSite.LoversLab, "code", "verifier", Redirect, CancellationToken.None))
+            .Should().ThrowAsync<ForumUnavailableException>();
     }
 
     [Fact]

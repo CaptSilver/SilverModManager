@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -75,6 +76,7 @@ public sealed class ForumOAuth
     /// <param name="verifier">The PKCE verifier; sent only while the site uses PKCE.</param>
     /// <param name="redirect">The same address the authorize URL carried.</param>
     /// <exception cref="SignInRejectedException">The forum refused the code or answered without an access token.</exception>
+    /// <exception cref="ForumUnavailableException">The forum could not answer: it errored, rate-limited or sent something unreadable.</exception>
     public async Task<OAuthToken> ExchangeCode(ForumSite site, string code, string? verifier, Uri redirect, CancellationToken cancellationToken)
     {
         var endpoints = RequireClientId(site);
@@ -87,19 +89,20 @@ public sealed class ForumOAuth
         };
         if (endpoints.UsePkce && !string.IsNullOrEmpty(verifier)) form["code_verifier"] = verifier;
 
-        var token = await PostToken(endpoints, form, cancellationToken);
+        var token = await PostToken(site, endpoints, form, cancellationToken);
         if (token is null) throw new SignInRejectedException(site.DisplayName());
         return token;
     }
 
     /// <summary>
-    /// Asks the forum for a new access token. Null when it refuses; a network failure throws, because it says
-    /// nothing about whether the refresh token is still good.
+    /// Asks the forum for a new access token. Null when it refuses (400 or 401). A network failure, a 5xx, a 429 or
+    /// an unreadable reply throws, because none of them says whether the refresh token is still good.
     /// </summary>
+    /// <exception cref="ForumUnavailableException">The forum could not answer: it errored, rate-limited or sent something unreadable.</exception>
     public async Task<OAuthToken?> Refresh(ForumSite site, string refreshToken, CancellationToken cancellationToken)
     {
         var endpoints = RequireClientId(site);
-        var token = await PostToken(endpoints, new Dictionary<string, string>
+        var token = await PostToken(site, endpoints, new Dictionary<string, string>
         {
             ["grant_type"] = "refresh_token",
             ["client_id"] = endpoints.ClientId,
@@ -117,6 +120,7 @@ public sealed class ForumOAuth
     /// </summary>
     /// <exception cref="NotSignedInException">Nothing is stored for the site.</exception>
     /// <exception cref="SignInAgainException">The token expired and the forum will not renew it; it is cleared.</exception>
+    /// <exception cref="ForumUnavailableException">The forum could not answer the refresh; the stored token is kept.</exception>
     public async Task<OAuthToken> GetUsableToken(ForumSite site, CancellationToken cancellationToken)
     {
         var cache = _credentials.For(site);
@@ -155,7 +159,9 @@ public sealed class ForumOAuth
         }
     }
 
-    private async Task<OAuthToken?> PostToken(ForumEndpoints endpoints, Dictionary<string, string> form, CancellationToken cancellationToken)
+    // OAuth answers a bad code, an invalid_grant and an invalid_client with 400 or 401. Any other failure status says
+    // nothing about the grant, so it must not read as a refusal.
+    private async Task<OAuthToken?> PostToken(ForumSite site, ForumEndpoints endpoints, Dictionary<string, string> form, CancellationToken cancellationToken)
     {
         using var content = new FormUrlEncodedContent(form);
         using var response = await _http.PostAsync(endpoints.Token, content, cancellationToken);
@@ -163,7 +169,8 @@ public sealed class ForumOAuth
         {
             // The reply may echo the code or verifier; log the status only.
             _logger.LogInformation("The token endpoint answered {Status}", (int)response.StatusCode);
-            return null;
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized) return null;
+            throw new ForumUnavailableException(site.DisplayName());
         }
 
         try
@@ -171,10 +178,10 @@ public sealed class ForumOAuth
             var reply = await response.Content.ReadFromJsonAsync<OAuthTokenReply>(cancellationToken);
             return reply is null ? null : OAuthToken.FromReply(reply, _time.GetUtcNow());
         }
-        catch (JsonException)
+        catch (JsonException e)
         {
             _logger.LogInformation("The token endpoint's reply was not a token reply");
-            return null;
+            throw new ForumUnavailableException(site.DisplayName(), e);
         }
     }
 }

@@ -152,6 +152,23 @@ public class ForumFilesClientTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOutageAtTheTokenEndpointIsRetriedAndTheUserStaysSignedIn()
+    {
+        var tokenUrl = ForumEndpoints.For(ForumSite.LoversLab).Token;
+        _forum.ReplyWhen(request => request.Uri == tokenUrl, HttpStatusCode.ServiceUnavailable, "{}", Task.CompletedTask);
+        _forum.Reply(HttpStatusCode.OK, Listing);
+        var client = await Create();
+        var expired = new OAuthToken("old", "refresh", Start - TimeSpan.FromMinutes(1));
+        await Store(expired);
+
+        await client.Invoking(c => c.GetFiles(ForumSite.LoversLab, 42, CancellationToken.None)).Should()
+            .ThrowAsync<ForumUnavailableException>();
+
+        _forum.Requests.Count(r => r.Uri == tokenUrl).Should().Be(4, "the lookup asks again before giving up");
+        (await _credentials.For(ForumSite.LoversLab).GetTokenAsync(CancellationToken.None)).Should().Be(expired);
+    }
+
+    [Fact]
     public async Task AServerErrorIsRetried()
     {
         _forum.ReplyOnce(HttpStatusCode.BadGateway, "{}");
