@@ -24,6 +24,7 @@ using SilverModManager.Abstractions.Loadouts.Synchronizers.Ini;
 using SilverModManager.Abstractions.NexusModsLibrary.Models;
 using SilverModManager.DataModel.Sorting;
 using SilverModManager.DataModel.Synchronizer;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.MnemonicDB.Abstractions.DatomIterators;
 using SilverModManager.MnemonicDB.Abstractions.ElementComparers;
@@ -870,21 +871,18 @@ internal partial class LoadoutManager : ILoadoutManager
         }
 
         var loadoutId = CollectionGroup.Load(basisDb, collectionId).AsLoadoutItemGroup().AsLoadoutItem().LoadoutId;
-        var nextPriority = GetNextPriority(loadoutId, _connection.Db);
-        var oldPriorities = LoadoutItemGroupPriority.All(basisDb).Where(priority => priority.Target.AsLoadoutItem().ParentId.Value == collectionId.Value).OrderBy(x => x.Priority).ToArray();
 
-        for (uint i = 0; i < oldPriorities.Length; i++)
-        {
-            var oldPriority = oldPriorities[i];
-            _ = new LoadoutItemGroupPriority.New(tx)
-            {
-                LoadoutId = loadoutId,
-                Priority = ConflictPriority.From(nextPriority.Value + i),
-                TargetId = remappedIds[oldPriority.TargetId],
-            };
-        }
-
-        tx.Add(new RebalancePrioritiesTxFunc(loadoutId, toSkip: []));
+        // The clones go above every group the loadout had, in the order their originals had among themselves, and
+        // never above an output group those groups were below: the same placement an install gets.
+        var cloned = LoadoutItem.FindByParent(basisDb, collectionId).OfTypeLoadoutItemGroup()
+            .Select(child => child.LoadoutItemGroupId)
+            .ToHashSet();
+        var clonedInOrder = LoadoutItemGroupPriority.FindByLoadout(basisDb, loadoutId)
+            .Where(row => cloned.Contains(row.TargetId))
+            .OrderBy(static row => row.Priority)
+            .Select(row => LoadoutItemGroupId.From(remappedIds[row.TargetId]))
+            .ToImmutableArray();
+        tx.Add(new ApplyGroupRulesTxFunc(loadoutId, new RuleDelta { NewGroups = clonedInOrder }));
 
         var result = await tx.Commit();
         return CollectionGroup.Load(result.Db, result[remappedIds[collectionId]]);
@@ -924,6 +922,7 @@ internal partial class LoadoutManager : ILoadoutManager
             {
                 RemovedGroups = [..removed.GetValueOrDefault(affected) ?? []],
                 NewGroups = affected == loadoutId ? [..installed] : [],
+                ReplacedGroups = affected == loadoutId ? [..removed.GetValueOrDefault(affected) ?? []] : [],
             }));
         }
 
@@ -954,11 +953,26 @@ internal partial class LoadoutManager : ILoadoutManager
     public ValueTask<ConflictMoveResult> ResolveFileConflicts(LoadoutItemGroupPriorityId[] winnerIds, LoadoutItemGroupPriorityId loserId)
         => MovePriorities(winnerIds, loserId);
 
+    public ConflictMoveResult CheckFileConflictMove(LoadoutItemGroupPriorityId[] winnerIds, LoadoutItemGroupPriorityId loserId)
+        => FindRuleViolation(winnerIds, loserId);
+
     /// <summary>
     /// Moves the rows unless the new order breaks a rule that holds in the current one. A rule the order already
     /// breaks is not the move's doing and does not stop it.
     /// </summary>
     private async ValueTask<ConflictMoveResult> MovePriorities(LoadoutItemGroupPriorityId[] winnerIds, Optional<LoadoutItemGroupPriorityId> loserId)
+    {
+        var violation = FindRuleViolation(winnerIds, loserId);
+        if (violation.IsRuleViolation) return violation;
+
+        var loadoutId = LoadoutItemGroupPriority.Load(_connection.Db, winnerIds[0]).LoadoutId;
+        using var tx = _connection.BeginTransaction();
+        tx.Add(new ResolveFileConflictsTxFunc(loadoutId, winnerIds, loserId));
+        await tx.Commit();
+        return ConflictMoveResult.Moved;
+    }
+
+    private ConflictMoveResult FindRuleViolation(LoadoutItemGroupPriorityId[] winnerIds, Optional<LoadoutItemGroupPriorityId> loserId)
     {
         var db = _connection.Db;
         var loadoutId = LoadoutItemGroupPriority.Load(db, winnerIds[0]).LoadoutId;
@@ -981,12 +995,7 @@ internal partial class LoadoutManager : ILoadoutManager
             .Where(index => !alreadyBroken.Contains(index))
             .Select(static index => (int?)index)
             .FirstOrDefault();
-        if (broken is { } violated) return ConflictMoveResult.RuleViolation(rules[expanded[violated].Origin]);
-
-        using var tx = _connection.BeginTransaction();
-        tx.Add(new ResolveFileConflictsTxFunc(loadoutId, winnerIds, loserId));
-        await tx.Commit();
-        return ConflictMoveResult.Moved;
+        return broken is { } violated ? ConflictMoveResult.RuleViolation(rules[expanded[violated].Origin]) : ConflictMoveResult.Moved;
     }
 
     public async ValueTask ApplyCollectionDownloadRules(NexusCollectionLoadoutGroupId collectionId)
@@ -1065,6 +1074,7 @@ internal partial class LoadoutManager : ILoadoutManager
             .OrderBy(static row => row.Priority)
             .Select(static row => row.TargetId)
             .ToList();
+        var currentSet = current.ToHashSet();
         var unplaced = newGroups is null ? [] : blockAscending.Where(newGroups.Contains).ToImmutableArray();
         var projected = ProjectBlock(current, blockAscending, unplaced);
 
@@ -1078,8 +1088,15 @@ internal partial class LoadoutManager : ILoadoutManager
         if (resolution.Cycle is { } cycle)
             throw new InvalidOperationException($"The group rules of loadout {loadoutId.Value} contradict each other: {cycle.First.Value} and {cycle.Second.Value}.");
 
+        // The transaction function runs the output rule over the same inputs, so the order it writes is this one.
+        var placed = unplaced.Concat(blockAscending.Where(group => !currentSet.Contains(group))).ToHashSet();
+        var inResolution = resolution.Order.ToHashSet();
+        var outputs = GeneratedOutputGroups.In(db, loadoutId).Where(output => inResolution.Contains(output.Key)).ToDictionary();
+        var ordered = OutputOrderRule.Apply(resolution.Order, placed, current, outputs, [], new RuleReach(expandedRules).MustSitAbove);
+        var lowered = ordered.Lowered.Select(static pair => pair.Group).ToHashSet();
+
         var finalPosition = new Dictionary<LoadoutItemGroupId, int>();
-        foreach (var group in resolution.Order) finalPosition[group] = finalPosition.Count;
+        foreach (var group in ordered.Order) finalPosition[group] = finalPosition.Count;
 
         var projectedPosition = new Dictionary<LoadoutItemGroupId, int>();
         foreach (var group in projected) projectedPosition[group] = projectedPosition.Count;
@@ -1100,6 +1117,9 @@ internal partial class LoadoutManager : ILoadoutManager
                     continue;
                 }
 
+                // The output rule moved one of the pair below an output; that is reported as lowered, not as a rule.
+                if (lowered.Contains(winner) || lowered.Contains(loser)) continue;
+
                 // No chain of rules puts the loser above the winner: the sort moved the pair to repair a rule broken
                 // elsewhere in the projection. Name the broken rule whose repair moved one of the pair.
                 if (violatedInProjection.Count == 0)
@@ -1110,7 +1130,8 @@ internal partial class LoadoutManager : ILoadoutManager
         }
 
         tx.Add(new ApplyGroupRulesTxFunc(loadoutId, new RuleDelta { BlockAscending = [..blockAscending], UnplacedBlockGroups = unplaced }));
-        return new GroupOrderResult(overridden, [..winnerToLoser.OrderByDescending(group => finalPosition[group])]);
+        var loweredBelow = ordered.Lowered.Select(static pair => new LoweredBelowOutput(pair.Group, pair.Output)).ToList();
+        return new GroupOrderResult(overridden, [..winnerToLoser.OrderByDescending(group => finalPosition[group])], loweredBelow);
     }
 
     /// <summary>

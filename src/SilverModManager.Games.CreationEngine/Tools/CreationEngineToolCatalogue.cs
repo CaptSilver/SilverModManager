@@ -124,6 +124,7 @@ public static class CreationEngineToolCatalogue
     {
         foreach (var definition in All) services.AddToolDefinition(definition);
         services.AddToolPipeline(LodGeneration);
+        services.AddCreationEngineGeneratedOutputs();
         return services;
     }
 

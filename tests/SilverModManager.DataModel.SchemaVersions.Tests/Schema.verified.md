@@ -3,8 +3,8 @@ This schema is written to a markdown file for both documentation and validation 
 models in the app, then validate the tests to update this file. 
 
 ## Statistics
-   - Fingerprint: 0x59EAB7945930B4BE
-   - Total attributes: 467
+   - Fingerprint: 0x78A6DC59780BB379
+   - Total attributes: 468
    - Total namespaces: 120
    
 ## Attributes
@@ -316,6 +316,7 @@ models in the app, then validate the tests to update this file.
 | SilverModManager.Loadouts.LoadoutItem/Parent                                              | Reference               | True    | False | False     | 
 | SilverModManager.Loadouts.LoadoutItem/ProtectedPathsAllowed                               | Null                    | True    | False | False     | 
 | SilverModManager.Loadouts.LoadoutItemGroup/GameSettingsGroup                              | Null                    | True    | False | False     | 
+| SilverModManager.Loadouts.LoadoutItemGroup/GeneratedOutputGroup                           | Utf8                    | True    | False | False     | 
 | SilverModManager.Loadouts.LoadoutItemGroup/Group                                          | Null                    | True    | False | False     | 
 | SilverModManager.Loadouts.LoadoutItemGroup/SetAsideGroup                                  | Null                    | True    | False | False     | 
 | SilverModManager.Loadouts.LoadoutItemGroupPriority/Loadout                                | Reference               | False   | False | False     | 

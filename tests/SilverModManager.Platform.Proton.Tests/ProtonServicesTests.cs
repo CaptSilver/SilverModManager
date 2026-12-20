@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Diagnostics;
 using SilverModManager.Abstractions.Diagnostics.Emitters;
 using SilverModManager.Abstractions.Games;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Deployment;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
@@ -50,7 +51,8 @@ public class ProtonServicesTests
         services.AddSingleton(Substitute.For<ISettingsManager>());
         services.AddSingleton(Substitute.For<IToolManager>());
         services.AddSingleton(Substitute.For<SilverModManager.Sdk.Jobs.IJobMonitor>());
-        services.AddSingleton(new ToolOutputCapture(Substitute.For<IConnection>(), Substitute.For<IFileStore>()));
+        services.AddSingleton(new ToolOutputCapture(Substitute.For<IConnection>(), Substitute.For<IFileStore>(), new GeneratedOutputGraph([])));
+        services.AddSingleton(new GeneratedOutputGraph([]));
         services.AddSingleton(new HttpClient());
         // What the app's OS services provide to the Heroic and Lutris starters.
         services.AddSingleton(Substitute.For<IExecutableLocator>());

@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NexusMods.Paths;
 using NSubstitute;
+using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Platform.Proton.Tools;
@@ -46,7 +47,7 @@ public class ToolCommandsTests(ITestOutputHelper helper) : AToolFlowTest<ToolCom
     }
 
     private ModdingTool Tool(ToolDefinition definition) =>
-        ToolFactory().Create(definition, new InstalledTool(FileSystem.FromUnsanitizedFullPath($"/tools/{definition.Id}.exe")), Definition.GameId);
+        ToolFactory().Create(definition, new InstalledTool(FileSystem.FromUnsanitizedFullPath($"/tools/{definition.Id}.exe")), GameInstallation.GetGame());
 
     private void Installed(params ITool[] tools) => _manager.GetTools(Arg.Any<Loadout.ReadOnly>()).Returns(tools);
 
@@ -208,6 +209,20 @@ public class ToolCommandsTests(ITestOutputHelper helper) : AToolFlowTest<ToolCom
 
         exit.Should().Be(1);
         _out.All.Should().Be("TexGen exited with code 3; see the process log.");
+    }
+
+    [Fact]
+    public async Task ARunThatWroteNothingToKeepPrintsItsRefusalAndExitsOne()
+    {
+        var loadout = await CreateLoadout();
+        Installed(Tool(TexGen));
+        _manager.RunToolWithOutcome(default!, default, default!, default).ReturnsForAnyArgs(
+            Task.FromException<ToolRunOutcome>(new ToolRefusedException("TexGen wrote nothing to keep; the previous output was left as it was.")));
+
+        var exit = await Commands().RunToolAsync(_out, loadout, "texgen", null, CancellationToken.None);
+
+        exit.Should().Be(1);
+        _out.All.Should().Be("TexGen wrote nothing to keep; the previous output was left as it was.");
     }
 
     [Fact]

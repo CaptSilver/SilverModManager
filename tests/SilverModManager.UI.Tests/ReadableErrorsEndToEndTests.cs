@@ -1,3 +1,4 @@
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
 using SilverModManager.Platform.Proton.Launch;
 using System.Reactive.Linq;
@@ -132,7 +133,7 @@ public class ReadableErrorsEndToEndTests(IServiceProvider provider) : AUiTest(pr
 
         // The real tool manager: it applies the loadout, then starts the tool, as a click on Play does.
         var tool = new FakeRunTool(loadout.Game.GameId, launchFailure);
-        var toolManager = new ToolManager(NullLogger<ToolManager>.Instance, [tool], [], synchronizer, new ToolOutputCapture(Connection, Substitute.For<IFileStore>()), Substitute.For<IDeploymentMountScopeFactory>());
+        var toolManager = new ToolManager(NullLogger<ToolManager>.Instance, [tool], [], synchronizer, new ToolOutputCapture(Connection, Substitute.For<IFileStore>(), new GeneratedOutputGraph([])), Substitute.For<IDeploymentMountScopeFactory>());
 
         var viewModel = new LaunchButtonViewModel(
             NullLogger<ILaunchButtonViewModel>.Instance,

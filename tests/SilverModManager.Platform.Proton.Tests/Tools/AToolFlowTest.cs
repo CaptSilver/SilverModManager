@@ -56,6 +56,7 @@ public abstract class AToolFlowTest<TSelf>(ITestOutputHelper helper) : AIsolated
     {
         var prefixResolver = Substitute.For<IPrefixResolver>();
         return new ModdingToolFactory(ToolRunner, ProcessRunner, new ToolArgumentResolver(), prefixResolver,
-            ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(ToolRunner, prefixResolver, new FakePrefixInspector()));
+            ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(ToolRunner, prefixResolver, new FakePrefixInspector()),
+            new GeneratedOutputGraph([]));
     }
 }

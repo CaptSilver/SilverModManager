@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SilverModManager.Abstractions.Games.LoadOrder;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Ini;
 
@@ -27,6 +29,13 @@ public static class Services
             .AddLoadoutGroupRuleModel()
             .AddLoadoutFileWinnerModel()
             .AddLoadoutMergeChoiceModel()
-            .AddLoadoutIniStateModel();
+            .AddLoadoutIniStateModel()
+            .AddGeneratedOutputGraph();
+    }
+
+    private static IServiceCollection AddGeneratedOutputGraph(this IServiceCollection services)
+    {
+        services.TryAddSingleton(sp => new GeneratedOutputGraph(sp.GetServices<GeneratedOutputDefinition>()));
+        return services;
     }
 }

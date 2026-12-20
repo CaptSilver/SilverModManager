@@ -68,6 +68,43 @@ public class DefaultPriorityOrderSinkTests(ITestOutputHelper helper) : ACyberpun
 
     private bool IsDisabled(LoadoutItemGroupId group) => LoadoutItem.Load(Connection.Db, group).IsDisabled;
 
+    /// <summary>A generated output group the loadout already holds, with the lowest priority row.</summary>
+    private async Task<LoadoutItemGroupId> AddOutput(LoadoutId loadoutId, string name)
+    {
+        using var tx = Connection.BeginTransaction();
+        var group = AddEmptyGroup(tx, loadoutId, name);
+        tx.Add(group, LoadoutItemGroup.GeneratedOutputGroup, "dyndolod");
+        _ = new LoadoutItemGroupPriority.New(tx) { LoadoutId = loadoutId, TargetId = group, Priority = ConflictPriority.From(1) };
+        var result = await tx.Commit();
+        return LoadoutItemGroupId.From(result[group].Value);
+    }
+
+    [Fact]
+    public async Task ModsListedAboveAnOutputAreNamedWithTheOutputOnThePriorityPage()
+    {
+        var (loadout, container, g) = await Seed("a", "b", "c");
+        var output = await AddOutput(loadout.LoadoutId, "DynDOLOD Output");
+
+        var drops = await Apply(loadout, container, (g["a"], null), (g["b"], null), (g["c"], null));
+
+        PriorityOf(g["a"]).Should().BeLessThan(PriorityOf(output));
+        PriorityOf(g["c"]).Should().BeLessThan(PriorityOf(output));
+        var drop = drops.Should().ContainSingle().Subject;
+        drop.Item.Should().Be("the listed place of a, b and c");
+        drop.Reason.Should().Contain("DynDOLOD Output").And.Contain("before");
+        drop.Page.Should().Be(DefaultPriorityOrderSink.PriorityPage(loadout.InstallationInstance.GetGame()));
+    }
+
+    [Fact]
+    public async Task NothingIsDroppedWhenNoModWasLoweredBelowAnOutput()
+    {
+        var (loadout, container, g) = await Seed("a", "b");
+
+        var drops = await Apply(loadout, container, (g["a"], null), (g["b"], null));
+
+        drops.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task AppliesTheOrderThroughThePriorityRows()
     {

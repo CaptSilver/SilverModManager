@@ -264,6 +264,33 @@ public static class DiagnosticActions
         => ParseGroupAndPaths(arguments, "The action names no files and group to set aside");
 
     /// <summary>
+    /// Id of the action that moves a group to load after another one.
+    /// </summary>
+    public const string LoadGroupAfterId = "load-group-after";
+
+    /// <summary>
+    /// Moves the group with the entity id <paramref name="group"/> to load directly after the group with the entity id
+    /// <paramref name="other"/>, so its files win over the other's. The arguments are the two ids in that order;
+    /// <see cref="ParseLoadGroupAfter"/> reads them back.
+    /// </summary>
+    public static DiagnosticAction LoadGroupAfter(EntityId group, EntityId other)
+        => new(LoadGroupAfterId, "Load after them",
+            [group.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), other.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+            "The group is moved to load directly after the other one. You can undo it from the loadout's revisions.");
+
+    /// <summary>
+    /// Reads the arguments <see cref="LoadGroupAfter"/> wrote.
+    /// </summary>
+    public static (LoadoutItemGroupId Group, LoadoutItemGroupId Other) ParseLoadGroupAfter(ImmutableArray<string> arguments)
+    {
+        if (arguments.Length != 2
+            || !ulong.TryParse(arguments[0], System.Globalization.CultureInfo.InvariantCulture, out var group)
+            || !ulong.TryParse(arguments[1], System.Globalization.CultureInfo.InvariantCulture, out var other))
+            throw new ArgumentException("The action names no groups to move", nameof(arguments));
+        return (LoadoutItemGroupId.From(EntityId.From(group)), LoadoutItemGroupId.From(EntityId.From(other)));
+    }
+
+    /// <summary>
     /// Id of the action that removes the game-file backups no loadout needs.
     /// </summary>
     public const string CleanGameFileBackupsId = "clean-game-file-backups";

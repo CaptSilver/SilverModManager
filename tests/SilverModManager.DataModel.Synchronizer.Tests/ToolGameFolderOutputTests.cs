@@ -7,6 +7,7 @@ using R3;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.Games.TestFramework;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Jobs;
@@ -44,9 +45,9 @@ public class ToolGameFolderOutputTests(ITestOutputHelper helper) : ACyberpunkIso
         return manager.RunTool(tool, loadout, ServiceProvider.GetRequiredService<IJobMonitor>());
     }
 
-    private Task<ToolRunOutcome> RunForOutcome(Loadout.ReadOnly loadout, ToolOutput output, Action<Loadout.ReadOnly> body, ToolRunSummary? reported = null)
+    private Task<ToolRunOutcome> RunForOutcome(Loadout.ReadOnly loadout, ToolOutput output, Action<Loadout.ReadOnly> body, ToolRunSummary? reported = null, GeneratedOutputId? outputId = null)
     {
-        var tool = new WritingTool(loadout.Game.GameId, output, [], body) { LastRun = reported };
+        var tool = new WritingTool(loadout.Game.GameId, output, [], body, outputId) { LastRun = reported };
         var manager = new ToolManager(NullLogger<ToolManager>.Instance, [tool], [], SynchronizerService, Capture, ServiceProvider.GetRequiredService<IDeploymentMountScopeFactory>());
         return manager.RunToolWithOutcome(tool, loadout, ServiceProvider.GetRequiredService<IJobMonitor>());
     }
@@ -86,6 +87,30 @@ public class ToolGameFolderOutputTests(ITestOutputHelper helper) : ACyberpunkIso
         outcome.CapturedFiles.Should().Be(2);
         outcome.ExitCode.Should().Be(0);
         outcome.Loadout.LoadoutId.Should().Be(loadout.LoadoutId);
+    }
+
+    [Fact]
+    public async Task AGameFolderToolWithAnOutputIdMovesItsFilesIntoTheMarkedGroupAndTheOutcomeNamesItsCurrentName()
+    {
+        var loadout = await CreateLoadout();
+        var id = new GeneratedOutputId("pandora");
+        await RunForOutcome(loadout, new ToolOutput.GameFolder(GroupName), l => Write(l, B, "first"), outputId: id);
+        var marked = GeneratedOutputGroups.Find(Connection.Db, loadout.LoadoutId, id);
+        marked.Should().NotBeNull("the group made for the first run carries the id");
+        using (var tx = Connection.BeginTransaction())
+        {
+            tx.Add(marked!.Value.Id, LoadoutItem.Name, "Renamed behaviours");
+            await tx.Commit();
+        }
+
+        var outcome = await RunForOutcome(Refresh(loadout), new ToolOutput.GameFolder(GroupName), l => Write(l, C, "second"), outputId: id);
+
+        outcome.OutputGroup.Should().Be("Renamed behaviours");
+        Group(Refresh(loadout)).Should().BeNull("no group was made under the definition's name");
+        var group = GeneratedOutputGroups.Find(Connection.Db, loadout.LoadoutId, id)!.Value;
+        group.Id.Should().Be(marked.Value.Id);
+        PathsIn(group.Children.OfTypeLoadoutItemWithTargetPath().OfTypeLoadoutFile().Select(f => f.AsLoadoutItemWithTargetPath().AsLoadoutItem())).Should().Contain([B, C]);
+        OverridesPaths(Refresh(loadout)).Should().NotContain([B, C]);
     }
 
     [Fact]
@@ -291,7 +316,7 @@ public class ToolGameFolderOutputTests(ITestOutputHelper helper) : ACyberpunkIso
         OverridesPaths(loadout).Should().Contain(B);
     }
 
-    private sealed class WritingTool(GameId game, ToolOutput output, IReadOnlyList<string> ignored, Action<Loadout.ReadOnly> body) : ITool, IToolWithOutput, IToolWithRunSummary
+    private sealed class WritingTool(GameId game, ToolOutput output, IReadOnlyList<string> ignored, Action<Loadout.ReadOnly> body, GeneratedOutputId? outputId = null) : ITool, IToolWithOutput, IToolWithRunSummary
     {
         public ToolRunSummary? LastRun { get; init; }
 
@@ -299,6 +324,7 @@ public class ToolGameFolderOutputTests(ITestOutputHelper helper) : ACyberpunkIso
         public string Name => "Writing tool";
         public ToolOutput Output => output;
         public bool DisableOwnOutputDuringRun => false;
+        public GeneratedOutputId? OutputId => outputId;
         public IReadOnlyList<string> IgnoredOutput => ignored;
 
         public IJobTask<ITool, Unit> StartJob(Loadout.ReadOnly loadout, IJobMonitor monitor, CancellationToken cancellationToken)

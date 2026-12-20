@@ -16,6 +16,12 @@ public interface IToolWithOutput
     bool DisableOwnOutputDuringRun { get; }
 
     /// <summary>
+    /// The generated output the tool produces, which marks and finds its group whatever the group is called.
+    /// Null for a tool the catalogue has no output for.
+    /// </summary>
+    GeneratedOutputId? OutputId { get; }
+
+    /// <summary>
     /// Globs for output that is never kept: logs, caches and the tool's own settings. For a
     /// <see cref="ToolOutput.GameFolder"/> they match the path inside the game folder's location (<c>Data/**/*.log</c>);
     /// for a <see cref="ToolOutput.DeclaredFolder"/> the path inside the output folder. Ignoring case.

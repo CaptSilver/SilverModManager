@@ -173,17 +173,44 @@ public class PluginSortOrderVarietyTests(ITestOutputHelper helper)
         // stands for a mod installed before the tool ran.
         var earlier = TemporaryFileManager.CreateFolder().Path;
         await (earlier / "Zeta.esp").WriteAllBytesAsync(SkyrimPluginFile.Bytes("Zeta.esp", "Skyrim.esm"));
-        await capture.CaptureFolder(loadout, earlier, data, "Earlier mod", []);
+        await capture.CaptureFolder(loadout, earlier, data, new ToolOutputGroup("Earlier mod", null), []);
         await Synchronizer.Synchronize(Refresh(loadout));
         await variety.ReconcileSortOrder(id);
 
         var output = TemporaryFileManager.CreateFolder().Path;
         await (output / "DynDOLOD.esp").WriteAllBytesAsync(SkyrimPluginFile.Bytes("DynDOLOD.esp", "Skyrim.esm"));
-        await capture.CaptureFolder(Refresh(loadout), output, data, "DynDOLOD Output", []);
+        await capture.CaptureFolder(Refresh(loadout), output, data, new ToolOutputGroup("DynDOLOD Output", null), []);
         await Synchronizer.Synchronize(Refresh(loadout));
         await variety.ReconcileSortOrder(id);
 
         Names(variety.GetSortOrderItems(id, Db)).Should().Equal([.. VanillaMasters, "Zeta.esp", "DynDOLOD.esp"]);
+    }
+
+    [Fact]
+    public async Task ANewPlugin_IsStoredInFrontOfAGeneratedPluginAlreadyInTheOrder()
+    {
+        var (loadout, variety, id) = await Reconciled();
+        await AddMod(loadout, "DynDOLOD Output", "DynDOLOD.esp");
+        await variety.ReconcileSortOrder(id);
+
+        await AddMod(loadout, "Newcomer", "New.esp");
+        await variety.ReconcileSortOrder(id);
+
+        Names(variety.GetSortOrderItems(id, Db)).Should().Equal([.. VanillaMasters, "New.esp", "DynDOLOD.esp"]);
+        StoredRows(id).Select(r => r.PluginName).Should().Equal([.. VanillaMasters, "New.esp", "DynDOLOD.esp"]);
+    }
+
+    [Fact]
+    public async Task ANewDynDOLODMaster_TakesThePlaceAnyNewMasterTakes()
+    {
+        var (loadout, variety, id) = await Reconciled();
+        await AddMod(loadout, "DynDOLOD Output", "DynDOLOD.esp");
+        await variety.ReconcileSortOrder(id);
+
+        await AddMod(loadout, "DynDOLOD Master", "DynDOLOD.esm");
+        await variety.ReconcileSortOrder(id);
+
+        Names(variety.GetSortOrderItems(id, Db)).Should().Equal([.. VanillaMasters, "DynDOLOD.esm", "DynDOLOD.esp"]);
     }
 
     [Fact]

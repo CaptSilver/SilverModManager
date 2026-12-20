@@ -5,6 +5,7 @@ using DynamicData.Kernel;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
 using SilverModManager.DataModel.Sorting;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.MnemonicDB.Abstractions.TxFunctions;
 using SilverModManager.Sdk.Loadouts;
@@ -13,54 +14,6 @@ namespace SilverModManager.DataModel;
 
 internal partial class LoadoutManager
 {
-    /// <summary>
-    /// Rebalances the priorities of all items in a loadout.
-    /// </summary>
-    private class RebalancePrioritiesTxFunc : ITxFunction
-    {
-        private readonly LoadoutId _loadoutId;
-        private readonly EntityId[] _toSkip;
-
-        public RebalancePrioritiesTxFunc(LoadoutId loadoutId, EntityId[] toSkip)
-        {
-            _loadoutId = loadoutId;
-
-            Array.Sort(toSkip);
-            _toSkip = toSkip;
-        }
-
-        public bool Equals(ITxFunction? obj)
-        {
-            if (obj is not RebalancePrioritiesTxFunc other) return false;
-            return other._loadoutId.Equals(_loadoutId);
-        }
-
-        public override int GetHashCode() => _loadoutId.GetHashCode();
-
-        public void Apply(ITransaction tx, IDb basis)
-        {
-            var priorities = LoadoutItemGroupPriority
-                .FindByLoadout(basis, _loadoutId)
-                .OrderBy(static model => model.Priority);
-
-            var start = 0UL;
-            foreach (var model in priorities)
-            {
-                var index = Array.BinarySearch(_toSkip, model.TargetId);
-                if (index >= 0) continue;
-
-                if (!model.Target.IsValid())
-                {
-                    tx.Delete(model.Id, recursive: false);
-                    continue;
-                }
-
-                var newPriority = ConflictPriority.From(++start);
-                tx.Add(model.Id, LoadoutItemGroupPriority.Priority, newPriority);
-            }
-        }
-    }
-
     private class ResolveFileConflictsTxFunc : ITxFunction
     {
         private readonly LoadoutId _loadoutId;
@@ -131,7 +84,9 @@ internal partial class LoadoutManager
         }
     }
 
-    private static readonly ConditionalWeakTable<ITransaction, Dictionary<LoadoutId, Type>> PriorityWriters = new();
+    private readonly record struct PriorityClaim(Type Writer, bool Renumbered);
+
+    private static readonly ConditionalWeakTable<ITransaction, Dictionary<LoadoutId, PriorityClaim>> PriorityWriters = new();
 
     /// <summary>
     /// Records which kind of function writes a loadout's priority rows in this transaction. Every function of a
@@ -139,18 +94,89 @@ internal partial class LoadoutManager
     /// would compute a position from the database as it was before the transaction and write a row for the same
     /// group, and a duplicate row would only show up later as a wrong winner.
     /// </summary>
-    private static void ClaimPriorityRows(ITransaction tx, LoadoutId loadoutId, Type writer)
+    /// <remarks>
+    /// Two <see cref="AddPriorityTxFunc"/>s are no safer when either renumbers the loadout: each would compute its
+    /// order from the same basis, so the second's numbers would collide with the first's. A group that only takes the
+    /// top slot writes one row above the basis's highest, which two of them can share without losing a row.
+    /// </remarks>
+    /// <param name="renumbers">Whether the function rewrites the numbers of rows other than its own.</param>
+    private static void ClaimPriorityRows(ITransaction tx, LoadoutId loadoutId, Type writer, bool renumbers = false)
     {
         var claims = PriorityWriters.GetOrCreateValue(tx);
         lock (claims)
         {
-            if (claims.TryGetValue(loadoutId, out var existing) && existing != writer)
+            claims.TryGetValue(loadoutId, out var existing);
+            if (existing.Writer is not null && existing.Writer != writer)
             {
                 throw new InvalidOperationException(
-                    $"{existing.Name} and {writer.Name} both write the priority rows of loadout {loadoutId.Value} in one transaction; " +
+                    $"{existing.Writer.Name} and {writer.Name} both write the priority rows of loadout {loadoutId.Value} in one transaction; " +
                     "a transaction that touches a loadout's rules or removes groups must let ApplyGroupRulesTxFunc add its new groups too.");
             }
-            claims[loadoutId] = writer;
+
+            if (existing.Writer is not null && writer == typeof(AddPriorityTxFunc) && (renumbers || existing.Renumbered))
+            {
+                throw new InvalidOperationException(
+                    $"Two groups added to loadout {loadoutId.Value} in one transaction would both renumber its priority rows; " +
+                    "add one top-level empty group per transaction, or let ApplyGroupRulesTxFunc place them together.");
+            }
+
+            claims[loadoutId] = new PriorityClaim(writer, renumbers || existing.Renumbered);
+        }
+    }
+
+    /// <summary>A loadout's priority rows as they stand before a transaction.</summary>
+    /// <param name="Ascending">The groups that have a live row, lowest priority first.</param>
+    /// <param name="ByGroup">The row of each group in <paramref name="Ascending"/>.</param>
+    /// <param name="Stale">Rows whose group is gone. They are not part of the order and have to be deleted when the order is rewritten.</param>
+    private sealed record LiveRows(
+        List<LoadoutItemGroupId> Ascending,
+        Dictionary<LoadoutItemGroupId, LoadoutItemGroupPriority.ReadOnly> ByGroup,
+        List<LoadoutItemGroupPriority.ReadOnly> Stale);
+
+    private static LiveRows ReadLiveRows(IDb basis, LoadoutId loadoutId, IReadOnlySet<LoadoutItemGroupId> removed)
+    {
+        var byGroup = new Dictionary<LoadoutItemGroupId, LoadoutItemGroupPriority.ReadOnly>();
+        var stale = new List<LoadoutItemGroupPriority.ReadOnly>();
+        foreach (var row in LoadoutItemGroupPriority.FindByLoadout(basis, loadoutId).OrderBy(static model => model.Priority))
+        {
+            if (removed.Contains(row.TargetId)) continue;
+
+            if (!row.Target.IsValid())
+            {
+                stale.Add(row);
+                continue;
+            }
+
+            byGroup[row.TargetId] = row;
+        }
+
+        return new LiveRows([..byGroup.Keys.OrderBy(group => byGroup[group].Priority)], byGroup, stale);
+    }
+
+    /// <summary>
+    /// Numbers <paramref name="order"/> from 1 and writes only the rows whose number changed. A group without a row
+    /// gets one.
+    /// </summary>
+    private static void NumberOrder(
+        ITransaction tx,
+        LoadoutId loadoutId,
+        IEnumerable<LoadoutItemGroupId> order,
+        IReadOnlyDictionary<LoadoutItemGroupId, LoadoutItemGroupPriority.ReadOnly> rowOfGroup)
+    {
+        var next = 0UL;
+        foreach (var group in order)
+        {
+            var priority = ConflictPriority.From(++next);
+            if (rowOfGroup.TryGetValue(group, out var row))
+            {
+                if (row.Priority != priority) tx.Add(row.Id, LoadoutItemGroupPriority.Priority, priority);
+                continue;
+            }
+
+            var id = tx.TempId();
+            tx.Add(id, LoadoutItemGroupPriority.Loadout, loadoutId);
+            tx.Add(id, LoadoutItemGroupPriority.Target, group);
+            tx.Add(id, LoadoutItemGroupPriority.Priority, priority);
         }
     }
 
@@ -160,16 +186,22 @@ internal partial class LoadoutManager
     /// <remarks>
     /// Used by <see cref="AddEmptyGroup"/>, which has no rules to honour. A transaction that also resolves rules for
     /// the loadout (an install, a removal, a new rule) must not mix the two: see <see cref="ClaimPriorityRows"/>.
+    /// The group goes on top unless that would put it above a generated output group it did not outrank (it has no
+    /// row yet, so none): then it goes through <see cref="OutputOrderRule"/> and the loadout is renumbered, which only
+    /// one such function per loadout and transaction may do. A group that is itself an output goes where its
+    /// <see cref="OutputPlacement"/> says.
     /// </remarks>
     internal class AddPriorityTxFunc : ITxFunction
     {
         private readonly LoadoutId _loadoutId;
         private readonly LoadoutItemGroupId _targetId;
+        private readonly OutputPlacement? _placement;
 
-        public AddPriorityTxFunc(LoadoutId loadoutId, LoadoutItemGroupId targetId)
+        public AddPriorityTxFunc(LoadoutId loadoutId, LoadoutItemGroupId targetId, OutputPlacement? placement = null)
         {
             _loadoutId = loadoutId;
             _targetId = targetId;
+            _placement = placement;
         }
 
         public bool Equals(ITxFunction? obj)
@@ -182,12 +214,33 @@ internal partial class LoadoutManager
 
         public void Apply(ITransaction tx, IDb basis)
         {
-            ClaimPriorityRows(tx, _loadoutId, typeof(AddPriorityTxFunc));
-            var priority = GetNextPriority(_loadoutId, basis);
-            var id = tx.TempId();
-            tx.Add(id, LoadoutItemGroupPriority.Loadout, _loadoutId);
-            tx.Add(id, LoadoutItemGroupPriority.Target, _targetId);
-            tx.Add(id, LoadoutItemGroupPriority.Priority, priority);
+            var live = ReadLiveRows(basis, _loadoutId, new HashSet<LoadoutItemGroupId>());
+            var outputs = GeneratedOutputGroups.In(basis, _loadoutId).ToDictionary();
+            if (_placement is { } placement) outputs[_targetId] = placement.Id;
+
+            var ordered = OutputOrderRule.Apply(
+                [..live.Ascending, _targetId],
+                new HashSet<LoadoutItemGroupId> { _targetId },
+                live.Ascending,
+                outputs,
+                _placement?.GraphOrder ?? [],
+                dependsOn: _placement?.DependsOn).Order;
+
+            var onTop = ordered[^1] == _targetId;
+            ClaimPriorityRows(tx, _loadoutId, typeof(AddPriorityTxFunc), renumbers: !onTop);
+
+            if (onTop)
+            {
+                var priority = GetNextPriority(_loadoutId, basis);
+                var id = tx.TempId();
+                tx.Add(id, LoadoutItemGroupPriority.Loadout, _loadoutId);
+                tx.Add(id, LoadoutItemGroupPriority.Target, _targetId);
+                tx.Add(id, LoadoutItemGroupPriority.Priority, priority);
+                return;
+            }
+
+            foreach (var row in live.Stale) tx.Delete(row.Id, recursive: false);
+            NumberOrder(tx, _loadoutId, ordered, live.ByGroup);
         }
     }
 
@@ -200,6 +253,9 @@ internal partial class LoadoutManager
     /// Equality is therefore the loadout alone: the method that owns the transaction builds one complete delta (every
     /// candidate rule, new group and removed group) and adds one function. Groups the delta creates get their
     /// priority row from here, since a row another function created under its own temp id can't be addressed.
+    /// A group the delta places (a new group, a listed group with no row or just installed) is then kept from
+    /// ending above a generated output group it did not outrank before, whatever the rules and the listed order say:
+    /// see <see cref="OutputOrderRule"/>.
     /// </remarks>
     internal class ApplyGroupRulesTxFunc(LoadoutId loadoutId, RuleDelta delta) : ITxFunction
     {
@@ -212,25 +268,10 @@ internal partial class LoadoutManager
         public void Apply(ITransaction tx, IDb basis)
         {
             ClaimPriorityRows(tx, loadoutId, typeof(ApplyGroupRulesTxFunc));
-            var rows = LoadoutItemGroupPriority
-                .FindByLoadout(basis, loadoutId)
-                .OrderBy(static model => model.Priority)
-                .ToList();
-
             var removed = delta.RemovedGroups.ToHashSet();
-            var rowOfGroup = new Dictionary<LoadoutItemGroupId, LoadoutItemGroupPriority.ReadOnly>();
-            foreach (var row in rows)
-            {
-                if (removed.Contains(row.TargetId)) continue;
-
-                if (!row.Target.IsValid())
-                {
-                    tx.Delete(row.Id, recursive: false);
-                    continue;
-                }
-
-                rowOfGroup[row.TargetId] = row;
-            }
+            var live = ReadLiveRows(basis, loadoutId, removed);
+            foreach (var row in live.Stale) tx.Delete(row.Id, recursive: false);
+            var rowOfGroup = live.ByGroup;
 
             // Rules on a collection stand for rules on its mods, which are what the order is made of.
             var collections = CollectionMembers(basis, loadoutId, delta.MovedGroups);
@@ -245,29 +286,51 @@ internal partial class LoadoutManager
                 Candidates = [..RuleResolver.ExpandCollections(delta.Candidates, collections).Select(static expanded => expanded.Rule)],
             };
 
-            var basisOrder = rowOfGroup.Keys.OrderBy(group => rowOfGroup[group].Priority).ToList();
+            var basisOrder = live.Ascending;
+            var projectedOrder = basisOrder;
             if (!delta.BlockAscending.IsEmpty)
-                basisOrder = ProjectBlock(basisOrder, delta.BlockAscending.Where(group => !removed.Contains(group)).ToList(), delta.UnplacedBlockGroups);
+                projectedOrder = ProjectBlock(basisOrder, delta.BlockAscending.Where(group => !removed.Contains(group)).ToList(), delta.UnplacedBlockGroups);
 
-            var resolution = RuleResolver.Resolve(basisOrder, storedRules, expandedDelta);
+            var storedList = storedRules.ToList();
+            var resolution = RuleResolver.Resolve(projectedOrder, storedList, expandedDelta);
             if (resolution.Cycle is { } cycle)
                 throw new InvalidOperationException($"The group rules of loadout {loadoutId.Value} contradict each other: {cycle.First.Value} and {cycle.Second.Value}.");
 
-            var next = 0UL;
-            foreach (var group in resolution.Order)
-            {
-                var priority = ConflictPriority.From(++next);
-                if (rowOfGroup.TryGetValue(group, out var row))
-                {
-                    if (row.Priority != priority) tx.Add(row.Id, LoadoutItemGroupPriority.Priority, priority);
-                    continue;
-                }
+            var placed = delta.NewGroups
+                .Concat(delta.UnplacedBlockGroups)
+                .Concat(delta.BlockAscending.Where(group => !rowOfGroup.ContainsKey(group)))
+                .ToHashSet();
+            var inOrder = resolution.Order.ToHashSet();
+            var outputs = GeneratedOutputGroups.In(basis, loadoutId)
+                .Where(output => inOrder.Contains(output.Key))
+                .ToDictionary();
 
-                var id = tx.TempId();
-                tx.Add(id, LoadoutItemGroupPriority.Loadout, loadoutId);
-                tx.Add(id, LoadoutItemGroupPriority.Target, group);
-                tx.Add(id, LoadoutItemGroupPriority.Priority, priority);
+            // This path creates no output group, so there is no graph to place one by. The rules go in so a group a
+            // rule forces above an output is not lowered: the next resolve would undo that, and the output would lose
+            // the files after an unrelated change.
+            var ordered = OutputOrderRule.Apply(resolution.Order, placed, OutputRuleBasis(basis, basisOrder), outputs, [], new RuleReach([..storedList, ..expandedDelta.Candidates]).MustSitAbove).Order;
+            NumberOrder(tx, loadoutId, ordered, rowOfGroup);
+        }
+
+        // The order the output rule compares against. A group that replaces removed ones takes the place of the
+        // highest-ranked of them, so updating a mod that outranked an output does not drop it below the output.
+        private List<LoadoutItemGroupId> OutputRuleBasis(IDb basis, List<LoadoutItemGroupId> basisOrder)
+        {
+            if (delta.ReplacedGroups.IsEmpty) return basisOrder;
+
+            var replaced = delta.ReplacedGroups.ToHashSet();
+            var withReplaced = ReadLiveRows(basis, loadoutId, new HashSet<LoadoutItemGroupId>()).Ascending;
+            var anchor = withReplaced.FindLastIndex(replaced.Contains);
+            if (anchor < 0) return basisOrder;
+
+            var result = new List<LoadoutItemGroupId>(withReplaced.Count + delta.NewGroups.Length);
+            for (var i = 0; i < withReplaced.Count; i++)
+            {
+                if (i == anchor) result.AddRange(delta.NewGroups);
+                else if (!replaced.Contains(withReplaced[i])) result.Add(withReplaced[i]);
             }
+
+            return result;
         }
     }
 }

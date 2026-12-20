@@ -42,7 +42,26 @@ public sealed class DefaultPriorityOrderSink(ILoadoutManager loadouts, ILogger<D
 
         logger.LogTrace("Ordered {Count} groups of '{Source}'; {Overridden} pairs were turned round by stored rules", order.WinnerToLoser.Count, source.Name, result.Overridden.Count);
 
-        return RuleDrops(loadout, order, result.Overridden);
+        return [..RuleDrops(loadout, order, result.Overridden), ..LoweredDrops(loadout, order, result.LoweredBelowOutputs)];
+    }
+
+    /// <summary>
+    /// One drop per output, naming the listed mods that went below it. The user moves them where the priority rows are
+    /// edited, which is not always where stored rules are.
+    /// </summary>
+    private static List<ModOrderDrop> LoweredDrops(Loadout.ReadOnly loadout, ModOrder order, IReadOnlyList<LoweredBelowOutput> lowered)
+    {
+        var requested = order.WinnerToLoser.Select(static (entry, index) => (entry.Group, index)).ToDictionary(static p => p.Group, static p => p.index);
+        var page = PriorityPage(loadout.InstallationInstance.GetGame());
+        return lowered
+            .GroupBy(static pair => pair.Output)
+            .Select(pairs =>
+            {
+                var mods = pairs.Select(static pair => pair.Group).OrderBy(group => requested[group]).Select(group => Name(loadout, group)).ToList();
+                var reason = $"they load before the generated output '{Name(loadout, pairs.Key)}' so its files are not replaced; move them after it if they should win";
+                return new ModOrderDrop($"the listed place of {NameList(mods)}", reason, page);
+            })
+            .ToList();
     }
 
     /// <summary>

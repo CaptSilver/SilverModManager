@@ -29,6 +29,13 @@ public record RuleDelta
     public ImmutableArray<LoadoutItemGroupId> RemovedGroups { get; init; } = [];
 
     /// <summary>
+    /// Removed groups that <see cref="NewGroups"/> replace (a mod update). The new groups count as holding the place of
+    /// the highest-ranked of them when the order is checked against generated output groups, so a replacement of a
+    /// group that outranked an output may keep outranking it. They are still placed by the resolver.
+    /// </summary>
+    public ImmutableArray<LoadoutItemGroupId> ReplacedGroups { get; init; } = [];
+
+    /// <summary>
     /// Groups that take, in this order (lowest priority first), the slots they jointly hold in the current order; a group
     /// among them with no row takes its place in that order and the slots above the block move up to make room; when none
     /// of them has a row the whole block goes above every row, like NewGroups. Groups not listed keep their relative order.

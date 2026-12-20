@@ -47,6 +47,8 @@ public class CatalogueToolProviderTests(ITestOutputHelper helper)
             .AddUniversalGameLocator(Definition.GameId, locationsFileSystem: IsolatedKnownFolders.Create);
     }
 
+    private GeneratedOutputGraph _outputs = new([]);
+
     private readonly IToolRunner _runner = Substitute.For<IToolRunner>();
     private readonly IProcessRunner _processRunner = Substitute.For<IProcessRunner>();
     private readonly List<CliWrap.Command> _commands = [];
@@ -71,7 +73,7 @@ public class CatalogueToolProviderTests(ITestOutputHelper helper)
         var runner = _runner;
         var prefixResolver = Substitute.For<IPrefixResolver>();
         return new ModdingToolFactory(runner, _processRunner, new ToolArgumentResolver(), prefixResolver,
-            ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(runner, prefixResolver, new FakePrefixInspector()));
+            ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(runner, prefixResolver, new FakePrefixInspector()), _outputs);
     }
 
     private async Task AddRow(Loadout.ReadOnly loadout, string name, string exe, string? toolId = null, string? outputGroupName = null, string arguments = "")
@@ -159,6 +161,70 @@ public class CatalogueToolProviderTests(ITestOutputHelper helper)
 
         tools["DynDOLOD"].Should().Be(new ToolOutput.DeclaredFolder("Winter LOD", mapsTo));
         tools["TexGen"].Should().Be(new ToolOutput.DeclaredFolder("TexGen Output", mapsTo));
+    }
+
+    private static GeneratedOutputDefinition OutputOf(string tool, string groupName) => new()
+    {
+        Id = new GeneratedOutputId(tool),
+        DisplayName = tool,
+        AppliesTo = _ => true,
+        Tool = new ToolId(tool),
+        GroupName = groupName,
+        Capture = CaptureMode.Replace,
+    };
+
+    [Fact]
+    public async Task ACatalogueToolReportsTheOutputIdOfItsDefinition()
+    {
+        var loadout = await CreateLoadout();
+        await AddRow(loadout, "DynDOLOD", "/tools/dyndolod.exe", toolId: "dyndolod");
+        await AddRow(loadout, "TexGen", "/tools/texgen.exe", toolId: "texgen");
+        _outputs = new GeneratedOutputGraph([OutputOf("dyndolod", "DynDOLOD Output")]);
+
+        var tools = CatalogueProvider(Catalogue("dyndolod", "DynDOLOD", _ => true), Catalogue("texgen", "TexGen", _ => true))
+            .GetTools(loadout).Cast<IToolWithOutput>().ToDictionary(t => ((ITool)t).Name, t => t.OutputId);
+
+        tools["DynDOLOD"].Should().Be(new GeneratedOutputId("dyndolod"));
+        tools["TexGen"].Should().BeNull("the catalogue has no output for it");
+    }
+
+    [Fact]
+    public async Task AHandAddedProgramReportsNoOutputId()
+    {
+        var loadout = await CreateLoadout();
+        await AddRow(loadout, "Mine", "/tools/mine.exe");
+        _outputs = new GeneratedOutputGraph([OutputOf("mine", "Mine Output")]);
+
+        var tool = (IToolWithOutput)UserProvider().GetTools(loadout).Single();
+
+        tool.OutputId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TwoRowsOfOneCatalogueToolWithDifferentGroupNamesCaptureIntoOneGroup()
+    {
+        var loadout = await CreateLoadout();
+        await AddRow(loadout, "DynDOLOD", "/tools/dyndolod.exe", toolId: "dyndolod");
+        await AddRow(loadout, "DynDOLOD again", "/tools/dyndolod.exe", toolId: "dyndolod", outputGroupName: "Winter LOD");
+        var mapsTo = new GamePath(LocationId.Game, "My Mods");
+        _outputs = new GeneratedOutputGraph([OutputOf("dyndolod", "DynDOLOD Output")]);
+        var tools = CatalogueProvider(Catalogue("dyndolod", "DynDOLOD", _ => true, new ToolOutput.DeclaredFolder("DynDOLOD Output", mapsTo)))
+            .GetTools(loadout).Cast<IToolWithOutput>().ToArray();
+        var capture = ServiceProvider.GetRequiredService<ToolOutputCapture>();
+        var results = new List<ToolOutputCaptureResult>();
+
+        foreach (var tool in tools)
+        {
+            var folder = TemporaryFileManager.CreateFolder().Path;
+            File.WriteAllText((folder / "a.esp").GetFullPath(), ((ITool)tool).Name);
+            var declared = (ToolOutput.DeclaredFolder)tool.Output;
+            results.Add(await capture.CaptureFolder(Refresh(loadout), folder, declared.MapsTo, new ToolOutputGroup(declared.GroupName, tool.OutputId), []));
+        }
+
+        tools.Select(t => ((ToolOutput.DeclaredFolder)t.Output).GroupName).Should().BeEquivalentTo("DynDOLOD Output", "Winter LOD");
+        results[1].Group.Should().Be(results[0].Group);
+        LoadoutItem.FindByLoadout(Connection.Db, loadout.LoadoutId).OfTypeLoadoutItemGroup()
+            .Count(g => g.AsLoadoutItem().Name is "DynDOLOD Output" or "Winter LOD").Should().Be(1);
     }
 
     [Fact]

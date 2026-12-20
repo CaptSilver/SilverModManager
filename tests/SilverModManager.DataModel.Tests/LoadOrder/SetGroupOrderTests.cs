@@ -42,6 +42,55 @@ public class SetGroupOrderTests(ITestOutputHelper helper) : ACyberpunkIsolatedGa
         .Select(p => p.Target.AsLoadoutItem().Name)
         .ToArray();
 
+    private async Task MarkAsOutput(LoadoutItemGroupId group)
+    {
+        using var tx = Connection.BeginTransaction();
+        tx.Add(group.Value, LoadoutItemGroup.GeneratedOutputGroup, "dyndolod");
+        await tx.Commit();
+    }
+
+    private ulong[] PrioritiesOf(params LoadoutItemGroupId[] groups) =>
+        groups.Select(group => LoadoutItemGroupPriority.FindByTarget(Connection.Db, group).Single().Priority.Value).ToArray();
+
+    [Fact]
+    public async Task ANewGroupListedAboveAnOutputIsLoweredBelowItAndReported()
+    {
+        var (loadout, g) = await Seed(["a", "o", "b"], "n");
+        await MarkAsOutput(g["o"]);
+
+        var result = await SetAdding(loadout.LoadoutId, new HashSet<LoadoutItemGroupId> { g["n"] }, g["n"], g["b"], g["a"]);
+
+        NamesByPriority(loadout.LoadoutId).Should().Equal("a", "n", "o", "b");
+        result.LoweredBelowOutputs.Should().Equal(new LoweredBelowOutput(g["n"], g["o"]));
+        result.Resolved.Should().Equal(g["b"], g["n"], g["a"]);
+        var priorities = PrioritiesOf(g["b"], g["n"], g["a"]);
+        priorities.Should().BeInDescendingOrder("Resolved is the order the committed priorities hold");
+        result.Overridden.Should().BeEmpty("lowering below an output is not a stored rule turning the order round");
+    }
+
+    [Fact]
+    public async Task ARequestWithNoOutputLowersNothing()
+    {
+        var (loadout, g) = await Seed(["a", "b"], "n");
+
+        var result = await SetAdding(loadout.LoadoutId, new HashSet<LoadoutItemGroupId> { g["n"] }, g["n"], g["b"], g["a"]);
+
+        result.LoweredBelowOutputs.Should().BeEmpty();
+        NamesByPriority(loadout.LoadoutId).Should().Equal("a", "b", "n");
+    }
+
+    [Fact]
+    public async Task AnExistingGroupListedAboveAnOutputIsNotLowered()
+    {
+        var (loadout, g) = await Seed(["a", "o", "b"]);
+        await MarkAsOutput(g["o"]);
+
+        var result = await Set(loadout.LoadoutId, g["a"], g["b"]);
+
+        result.LoweredBelowOutputs.Should().BeEmpty();
+        NamesByPriority(loadout.LoadoutId).Should().Equal("b", "o", "a");
+    }
+
     [Fact]
     public async Task RowsTheOrderCreatesDoNotMergeWithEntitiesTheSameTransactionAdds()
     {

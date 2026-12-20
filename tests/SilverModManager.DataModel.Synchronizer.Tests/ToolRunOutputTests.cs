@@ -36,7 +36,7 @@ public class ToolRunOutputTests(ITestOutputHelper helper) : ACyberpunkIsolatedGa
     private async Task<Loadout.ReadOnly> LoadoutWithAppliedOutput(string content)
     {
         var loadout = await CreateLoadout();
-        await Capture.CaptureFolder(loadout, Folder(content), Data, GroupName, []);
+        await Capture.CaptureFolder(loadout, Folder(content), Data, new ToolOutputGroup(GroupName, null), []);
         return await Synchronizer.Synchronize(Refresh(loadout));
     }
 
@@ -74,7 +74,7 @@ public class ToolRunOutputTests(ITestOutputHelper helper) : ACyberpunkIsolatedGa
     {
         var loadout = await LoadoutWithAppliedOutput("first");
         var tool = new OutputTool(loadout.Game.GameId, disableOwn: true, async l =>
-            await Capture.CaptureFolder(l, Folder("second"), Data, GroupName, []));
+            await Capture.CaptureFolder(l, Folder("second"), Data, new ToolOutputGroup(GroupName, null), []));
 
         await Run(tool, loadout);
 
@@ -136,19 +136,56 @@ public class ToolRunOutputTests(ITestOutputHelper helper) : ACyberpunkIsolatedGa
     {
         var loadout = await LoadoutWithAppliedOutput("first");
 
-        (await Capture.SetEnabled(loadout.LoadoutId, GroupName, enabled: true)).Should().BeFalse("it is on already");
-        (await Capture.SetEnabled(loadout.LoadoutId, GroupName, enabled: false)).Should().BeTrue();
-        (await Capture.SetEnabled(loadout.LoadoutId, GroupName, enabled: false)).Should().BeFalse("it is off already");
-        (await Capture.SetEnabled(loadout.LoadoutId, "No such group", enabled: false)).Should().BeFalse();
+        (await Capture.SetEnabled(loadout.LoadoutId, new ToolOutputGroup(GroupName, null), enabled: true)).Should().BeFalse("it is on already");
+        (await Capture.SetEnabled(loadout.LoadoutId, new ToolOutputGroup(GroupName, null), enabled: false)).Should().BeTrue();
+        (await Capture.SetEnabled(loadout.LoadoutId, new ToolOutputGroup(GroupName, null), enabled: false)).Should().BeFalse("it is off already");
+        (await Capture.SetEnabled(loadout.LoadoutId, new ToolOutputGroup("No such group", null), enabled: false)).Should().BeFalse();
         IsDisabled(loadout).Should().BeTrue();
     }
 
-    private sealed class OutputTool(GameId game, bool disableOwn, Func<Loadout.ReadOnly, Task> run) : ITool, IToolWithOutput
+    private static readonly GeneratedOutputId Marked = new("test-output");
+
+    private async Task<Loadout.ReadOnly> LoadoutWithRenamedMarkedOutput(string renamedTo)
+    {
+        var loadout = await CreateLoadout();
+        var result = await Capture.CaptureFolder(loadout, Folder("first"), Data, new ToolOutputGroup(GroupName, Marked), []);
+        using (var tx = Connection.BeginTransaction())
+        {
+            tx.Add(result.Group.Value, LoadoutItem.Name, renamedTo);
+            await tx.Commit();
+        }
+        return await Synchronizer.Synchronize(Refresh(loadout));
+    }
+
+    private bool IsDisabledByName(Loadout.ReadOnly loadout, string name) =>
+        LoadoutItem.FindByLoadout(Connection.Db, loadout.LoadoutId).OfTypeLoadoutItemGroup().Single(g => g.AsLoadoutItem().Name == name).AsLoadoutItem().IsDisabled;
+
+    [Fact]
+    public async Task ARenamedMarkedGroupIsOffWhileTheToolRunsAndBackOnAfterAFailedRun()
+    {
+        const string Renamed = "My own name for the output";
+        var loadout = await LoadoutWithRenamedMarkedOutput(Renamed);
+        bool? disabledInRun = null;
+        var tool = new OutputTool(loadout.Game.GameId, disableOwn: true, _ =>
+        {
+            disabledInRun = IsDisabledByName(loadout, Renamed);
+            throw new InvalidOperationException("tool broke");
+        }, Marked);
+
+        var act = () => Run(tool, loadout);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("tool broke");
+        disabledInRun.Should().BeTrue("the group is found by its output id, whatever it is called now");
+        IsDisabledByName(loadout, Renamed).Should().BeFalse("a failed run gives the old output back");
+    }
+
+    private sealed class OutputTool(GameId game, bool disableOwn, Func<Loadout.ReadOnly, Task> run, GeneratedOutputId? outputId = null) : ITool, IToolWithOutput
     {
         public IEnumerable<GameId> GameIds => [game];
         public string Name => "Output tool";
         public ToolOutput Output => new ToolOutput.DeclaredFolder(GroupName, Data);
         public bool DisableOwnOutputDuringRun => disableOwn;
+        public GeneratedOutputId? OutputId => outputId;
         public IReadOnlyList<string> IgnoredOutput => [];
 
         public IJobTask<ITool, Unit> StartJob(Loadout.ReadOnly loadout, IJobMonitor monitor, CancellationToken cancellationToken)

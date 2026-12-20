@@ -10,6 +10,7 @@ using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.DataModel;
 using SilverModManager.Platform.Proton.ToolRunner;
 using SilverModManager.Abstractions.Games.Tools;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.Games.Generic;
 using SilverModManager.Games.Generic.Simple;
 using SilverModManager.Games.TestFramework;
@@ -74,8 +75,8 @@ public class ModdingToolTests(ITestOutputHelper helper)
 
     private AbsolutePath Exe => FileSystem.FromUnsanitizedFullPath("/tools/xEdit/SSEEdit.exe");
 
-    private ModdingTool Tool(ToolDefinition definition, InstalledTool? installed = null)
-        => new(definition, installed ?? new InstalledTool(Exe), Definition.GameId, _toolRunner, _processRunner, new ToolArgumentResolver(), _prefixResolver, ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(_toolRunner, _prefixResolver, _inspector));
+    private ModdingTool Tool(ToolDefinition definition, InstalledTool? installed = null, GeneratedOutputId? outputId = null)
+        => new(definition, installed ?? new InstalledTool(Exe), Definition.GameId, _toolRunner, _processRunner, new ToolArgumentResolver(), _prefixResolver, ServiceProvider.GetRequiredService<ToolOutputCapture>(), new ToolPrefixSetup(_toolRunner, _prefixResolver, _inspector), outputId);
 
     private static ToolDefinition Editor(ToolRunVia via = ToolRunVia.Auto) => ToolDefinition.AdHoc(Definition.GameId, "xEdit", "SSEEdit.exe", via);
 
@@ -398,6 +399,28 @@ public class ModdingToolTests(ITestOutputHelper helper)
     }
 
     [Fact]
+    public async Task DeclaredFolderTool_WithAnOutputId_CapturesIntoAGroupCarryingIt()
+    {
+        UsePrefixAndWriteOutput([]);
+        var loadout = await CreateLoadout();
+        var id = new GeneratedOutputId("dyndolod");
+
+        var tool = Tool(DynDolod(), outputId: id);
+        await tool.Execute(loadout, CancellationToken.None);
+
+        ((IToolWithOutput)tool).OutputId.Should().Be(id);
+        GeneratedOutputGroups.Find(Connection.Db, loadout.LoadoutId, id)!.Value.AsLoadoutItem().Name.Should().Be("DynDOLOD Output");
+    }
+
+    [Fact]
+    public void TheQuickAutoCleanVariantKeepsTheOutputId()
+    {
+        var id = new GeneratedOutputId("xedit");
+
+        Tool(WithQuickAutoClean(DynDolod()), outputId: id).ForQuickAutoClean("A.esp")!.OutputId.Should().Be(id);
+    }
+
+    [Fact]
     public async Task DeclaredFolderTool_ThatFails_KeepsItsRunFolderAndNamesItInTheMessage()
     {
         var seen = new List<string>();
@@ -410,6 +433,32 @@ public class ModdingToolTests(ITestOutputHelper helper)
         var failure = (await act.Should().ThrowAsync<ToolExitedException>()).Which;
         var runFolder = seen.Single().Substring("-O:".Length);
         failure.Message.Should().Contain("DynDOLOD").And.Contain("3").And.Contain(runFolder);
+        FileSystem.FromUnsanitizedFullPath(runFolder).DirectoryExists().Should().BeTrue();
+        GroupsNamed(loadout, "DynDOLOD Output").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ADeclaredFolderToolThatWritesOnlyIgnoredFilesIsRefusedNamesTheKeptRunFolderAndLeavesTheFolderOnDisk()
+    {
+        var seen = new List<string>();
+        UsePrefix();
+        StubRunners();
+        _toolRunner.RunWindowsTool(default!, default, default!, default, default, default, default)
+            .ReturnsForAnyArgs(call =>
+            {
+                var args = call.ArgAt<IReadOnlyList<string>>(2);
+                seen.AddRange(args);
+                var folder = FileSystem.FromUnsanitizedFullPath(args.Single(a => a.StartsWith("-O:"))[3..]);
+                File.WriteAllText((folder / "DynDOLOD.log").GetFullPath(), "noise");
+                return new ToolRunResult(_exitCode);
+            });
+        var loadout = await CreateLoadout();
+
+        var act = () => Tool(DynDolod()).Execute(loadout, CancellationToken.None);
+
+        var failure = (await act.Should().ThrowAsync<ToolRefusedException>()).Which;
+        var runFolder = seen.Single().Substring("-O:".Length);
+        failure.Message.Should().Contain("DynDOLOD").And.Contain("wrote nothing to keep").And.Contain(runFolder);
         FileSystem.FromUnsanitizedFullPath(runFolder).DirectoryExists().Should().BeTrue();
         GroupsNamed(loadout, "DynDOLOD Output").Should().BeEmpty();
     }

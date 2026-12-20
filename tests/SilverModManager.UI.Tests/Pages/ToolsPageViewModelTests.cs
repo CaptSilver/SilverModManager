@@ -8,6 +8,7 @@ using SilverModManager.Abstractions.Loadouts;
 using NSubstitute;
 using SilverModManager.App.UI;
 using SilverModManager.DataModel;
+using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Platform.Proton.Tools;
 using SilverModManager.Platform.Proton.UserTools;
@@ -65,7 +66,7 @@ public class ToolsPageViewModelTests(IServiceProvider provider) : AUiTest(provid
     private readonly IErrorPresenter _errorPresenter = Substitute.For<IErrorPresenter>();
 
     private ModdingToolFactory CreateToolFactory(FakeToolRunner toolRunner)
-        => new(toolRunner, Substitute.For<IProcessRunner>(), new ToolArgumentResolver(), new FakePrefixResolver(), new ToolOutputCapture(Connection, Substitute.For<IFileStore>()), new ToolPrefixSetup(toolRunner, new FakePrefixResolver(), _inspector));
+        => new(toolRunner, Substitute.For<IProcessRunner>(), new ToolArgumentResolver(), new FakePrefixResolver(), new ToolOutputCapture(Connection, Substitute.For<IFileStore>(), new GeneratedOutputGraph([])), new ToolPrefixSetup(toolRunner, new FakePrefixResolver(), _inspector), new GeneratedOutputGraph([]));
 
     private static ToolDefinition Catalogue(string id, string display, params string[] exeNames) => new()
     {
@@ -416,7 +417,7 @@ public class ToolsPageViewModelTests(IServiceProvider provider) : AUiTest(provid
     }
 
     private ModdingTool CatalogueTool(FakeToolRunner runner, ToolDefinition definition, string exe = "/tools/tool.exe")
-        => CreateToolFactory(runner).Create(definition, new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath(exe)), GameId.From("any"));
+        => CreateToolFactory(runner).Create(definition, new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath(exe)), Provider.GetRequiredService<IGameRegistry>().LocateGameInstallations().First().GetGame());
 
     [Fact]
     public async Task CatalogueTools_PairEachToolWithItsOwnSavedRow()
@@ -436,7 +437,7 @@ public class ToolsPageViewModelTests(IServiceProvider provider) : AUiTest(provid
             await tx.Commit();
         }
         var tools = saved.Select(s => (ITool)CreateToolFactory(runner).Create(xedit,
-            new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath("/tools/SSEEdit.exe"), s.Item2.Length == 0 ? null : s.Item2, Name: s.Item1), GameId.From("any"))).ToArray();
+            new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath("/tools/SSEEdit.exe"), s.Item2.Length == 0 ? null : s.Item2, Name: s.Item1), loadout.InstallationInstance.GetGame())).ToArray();
         var vm = CreateViewModel(new FakeToolManager { Tools = tools }, runner, new FakeFilePicker());
 
         vm.LoadoutId = loadout.LoadoutId;
@@ -449,7 +450,7 @@ public class ToolsPageViewModelTests(IServiceProvider provider) : AUiTest(provid
     {
         var loadout = await CreateLoadout();
         var runner = new FakeToolRunner();
-        var tools = new ITool[] { new StubTool("Launch", loadout.Game.GameId), CatalogueTool(runner, Catalogue("texgen", "TexGen", "TexGen.exe")), CreateToolFactory(runner).Create(ToolDefinition.AdHoc(loadout.Game.GameId, "Mine", "m.exe"), new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath("/tools/m.exe")), loadout.Game.GameId) };
+        var tools = new ITool[] { new StubTool("Launch", loadout.Game.GameId), CatalogueTool(runner, Catalogue("texgen", "TexGen", "TexGen.exe")), CreateToolFactory(runner).Create(ToolDefinition.AdHoc(loadout.Game.GameId, "Mine", "m.exe"), new InstalledTool(FileSystem.Shared.FromUnsanitizedFullPath("/tools/m.exe")), loadout.InstallationInstance.GetGame()) };
         var vm = CreateViewModel(new FakeToolManager { Tools = tools }, runner, new FakeFilePicker());
 
         vm.LoadoutId = loadout.LoadoutId;
@@ -527,6 +528,20 @@ public class ToolsPageViewModelTests(IServiceProvider provider) : AUiTest(provid
         vm.IsRunning.Should().BeFalse();
         vm.RunningMessage.Should().BeNull();
         await _errorPresenter.DidNotReceiveWithAnyArgs().Report(default!, default!);
+    }
+
+    [Fact]
+    public async Task ARunThatWroteNothingToKeepShowsItsRefusalOnThePageAndInADialog()
+    {
+        var loadout = await CreateLoadout();
+        var vm = CreateViewModel(new FakeToolManager(), new FakeToolRunner(), new FakeFilePicker());
+        vm.LoadoutId = loadout.LoadoutId;
+        var refused = new ToolRefusedException("DynDOLOD wrote nothing to keep; the previous output was left as it was. The tool's output was kept at /pfx/run.");
+
+        await vm.RunToolReportingAsync(new ThrowingTool(refused, loadout.Game.GameId), TestContext.Current.CancellationToken);
+
+        vm.LastRunMessage.Should().Contain("wrote nothing to keep");
+        await _errorPresenter.Received(1).Report(Arg.Is<Exception>(e => e is ToolRefusedException), Arg.Any<string>());
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using FluentAssertions;
 using NexusMods.Paths;
 using NSubstitute;
+using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Platform.Proton.Tools;
@@ -23,7 +24,7 @@ public class ToolPipelineRunnerTests(ITestOutputHelper helper) : AToolFlowTest<T
     private readonly IJobMonitor _monitor = Substitute.For<IJobMonitor>();
 
     private ModdingTool Tool(ToolDefinition definition) =>
-        ToolFactory().Create(definition, new InstalledTool(FileSystem.FromUnsanitizedFullPath($"/tools/{definition.Id}.exe")), Definition.GameId);
+        ToolFactory().Create(definition, new InstalledTool(FileSystem.FromUnsanitizedFullPath($"/tools/{definition.Id}.exe")), GameInstallation.GetGame());
 
     private void Installed(params ModdingTool[] tools)
     {

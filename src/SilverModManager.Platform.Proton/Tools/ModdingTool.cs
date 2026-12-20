@@ -29,6 +29,7 @@ public sealed class ModdingTool(
     IPrefixResolver prefixResolver,
     ToolOutputCapture outputCapture,
     ToolPrefixSetup prefixSetup,
+    GeneratedOutputId? outputId,
     IReadOnlyDictionary<string, string>? variables = null) : ITool, IToolWithOutput, IToolWithRunSummary
 {
     /// <summary>A failing run that ends within this long shows Wine's output in the message; its tail still says why it stopped.</summary>
@@ -56,7 +57,7 @@ public sealed class ModdingTool(
     public ModdingTool? ForQuickAutoClean(string plugin)
         => definition.QuickAutoClean is not { } variant
             ? null
-            : new ModdingTool(variant.Apply(definition), installed, gameId, toolRunner, processRunner, resolver, prefixResolver, outputCapture, prefixSetup,
+            : new ModdingTool(variant.Apply(definition), installed, gameId, toolRunner, processRunner, resolver, prefixResolver, outputCapture, prefixSetup, outputId,
                 new Dictionary<string, string>(variables ?? new Dictionary<string, string>()) { [ToolVariableNames.Plugin] = plugin });
 
     /// <summary>
@@ -77,6 +78,8 @@ public sealed class ModdingTool(
     public ToolOutput Output => WithGroupName(definition.Output);
 
     public bool DisableOwnOutputDuringRun => definition.DisableOwnOutputDuringRun;
+
+    public GeneratedOutputId? OutputId => outputId;
 
     public IReadOnlyList<string> IgnoredOutput => definition.IgnoredOutput;
 
@@ -132,7 +135,16 @@ public sealed class ModdingTool(
 
         if (runFolder is not null && Output is ToolOutput.DeclaredFolder output)
         {
-            captured = (await outputCapture.CaptureFolder(loadout, runFolder.Value, output.MapsTo, output.GroupName, definition.IgnoredOutput, cancellationToken)).FileCount;
+            try
+            {
+                captured = (await outputCapture.CaptureFolder(loadout, runFolder.Value, output.MapsTo, new ToolOutputGroup(output.GroupName, outputId), definition.IgnoredOutput, cancellationToken)).FileCount;
+            }
+            catch (EmptyToolOutputException empty)
+            {
+                // The folder stays so the player can see what the tool did write.
+                throw new ToolRefusedException($"{Name} wrote nothing to keep; the previous output was left as it was. The tool's output was kept at {runFolder.Value}.", empty);
+            }
+
             runFolder.Value.DeleteDirectory(recursive: true);
         }
 

@@ -5,6 +5,7 @@ using DynamicData.Kernel;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Games;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Games.Bethesda.LoadOrder;
 using SilverModManager.Games.Bethesda.Loot.Masterlists;
@@ -26,7 +27,8 @@ namespace SilverModManager.Games.CreationEngine.SortOrder;
 
 /// <summary>
 /// The plugin load order of a Creation Engine game, one instance per game. Follows the shape of the Cyberpunk
-/// REDmod order, with three differences: new plugins go at the end, a row whose plugin left the loadout is kept
+/// REDmod order, with three differences: new plugins go at the end, or in front of the first generated plugin
+/// when the order holds one (see <see cref="GeneratedPlugins"/>), a row whose plugin left the loadout is kept
 /// (see <see cref="Reconcile"/>), and every row has its own on/off switch.
 /// </summary>
 public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, PluginReactiveSortItem, PluginLoadoutData, PluginSortData>,
@@ -43,6 +45,7 @@ public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, Plu
     private readonly IServiceProvider _serviceProvider;
     private readonly ICreationEngineGame _game;
     private readonly PluginHeaderCache _headers;
+    private readonly GeneratedPlugins _generated;
     private LootOverlapSource? _overlapSource;
     private readonly ILogger<PluginSortOrderVariety> _logger;
     private readonly ConcurrentDictionary<FileIdentity, byte> _reportedUnreadable = new();
@@ -52,6 +55,7 @@ public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, Plu
         _serviceProvider = serviceProvider;
         _game = game;
         _headers = new PluginHeaderCache(game);
+        _generated = GeneratedPlugins.For(game, serviceProvider.GetRequiredService<GeneratedOutputGraph>());
         _logger = serviceProvider.GetRequiredService<ILogger<PluginSortOrderVariety>>();
     }
 
@@ -351,20 +355,23 @@ public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, Plu
     protected override IReadOnlyList<(PluginSortData SortedEntry, PluginLoadoutData ItemLoadoutData)> Reconcile(
         IReadOnlyList<PluginSortData> sourceSortedEntries,
         IReadOnlyList<PluginLoadoutData> loadoutDataItems) =>
-        Reconcile(sourceSortedEntries, loadoutDataItems, _ => null);
+        Reconcile(sourceSortedEntries, loadoutDataItems, _ => null, _generated);
 
     /// <summary>
     /// Keeps every visible entry in its place. A plugin the order does not list is looked up among the tombstones
     /// by key and, if the order held it before, comes back at its stored index (clamped to below the locked rows and
-    /// to the end) with the switch it had; otherwise it goes at the end, switched on, in the resolver's default
-    /// order. Plugins the game always loads first are the exception: stored or new, they go into the locked rows at
+    /// to the end) with the switch it had; otherwise it is switched on and goes in front of the first generated
+    /// plugin in the list, or at the end when there is none, in the resolver's default order. A new generated
+    /// plugin then goes next to the generated ones already there, by rank. Rows already in the order never move. Plugins the game always loads first are the exception: stored or new, they go into the locked rows at
     /// the top in game order.
     /// </summary>
     /// <param name="tombstone">Finds the stored row of a plugin by its lower-cased name.</param>
+    /// <param name="generated">The plugins the game's generated outputs produce; none when omitted.</param>
     internal static IReadOnlyList<(PluginSortData SortedEntry, PluginLoadoutData ItemLoadoutData)> Reconcile(
         IReadOnlyList<PluginSortData> sourceSortedEntries,
         IReadOnlyList<PluginLoadoutData> loadoutDataItems,
-        Func<string, PluginSortData?> tombstone)
+        Func<string, PluginSortData?> tombstone,
+        GeneratedPlugins? generated = null)
     {
         var loadoutByKey = loadoutDataItems.ToDictionary(item => item.Key);
         var results = new List<(PluginSortData SortedEntry, PluginLoadoutData ItemLoadoutData)>(sourceSortedEntries.Count);
@@ -403,13 +410,36 @@ public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, Plu
         foreach (var (data, stored) in restored.OrderBy(r => r.Stored.SortIndex))
             results.Insert(Math.Clamp(stored.SortIndex, early.Count, results.Count), (New(data, stored), data));
 
-        foreach (var data in PluginDefaultOrder.Sort(added))
-            results.Add((New(data), data));
+        // A plugin that is new to the order goes in front of the generated plugins, so the next LOD run sees it.
+        // Plugins already behind a generated plugin stay there.
+        generated ??= GeneratedPlugins.None;
+        var ordinary = PluginDefaultOrder.Sort(added.Where(item => !generated.IsGenerated(item.Name)).ToList());
+        var block = results.Select(r => r.ItemLoadoutData.Name).ToList().FindIndex(generated.IsGenerated);
+        results.InsertRange(block < 0 ? results.Count : block, ordinary.Select(data => (New(data), data)));
+
+        foreach (var data in added.Where(item => generated.IsGenerated(item.Name)).OrderBy(item => generated.Rank(item.Name)))
+            results.Insert(GeneratedSlot(data.Name), (New(data), data));
 
         for (var i = 0; i < results.Count; i++)
             results[i].SortedEntry.SortIndex = i;
 
         return results;
+
+        // Directly before the nearest generated plugin of higher rank, else directly after the nearest of lower
+        // rank, else the end. Rank order keeps two new generated plugins in the order their outputs build in.
+        int GeneratedSlot(string name)
+        {
+            if (generated.Rank(name) is not { } rank) return results.Count;
+            int? before = null, after = null;
+            for (var i = 0; i < results.Count; i++)
+            {
+                if (generated.Rank(results[i].ItemLoadoutData.Name) is not { } other) continue;
+                if (other > rank && (before is null || other < generated.Rank(results[before.Value].ItemLoadoutData.Name))) before = i;
+                else if (other < rank && (after is null || other > generated.Rank(results[after.Value].ItemLoadoutData.Name))) after = i;
+            }
+
+            return before ?? (after is { } a ? a + 1 : results.Count);
+        }
 
         PluginSortData New(PluginLoadoutData data, PluginSortData? stored = null) =>
             new(data.Name, results.Count, stored?.IsEnabled ?? true, data.EarlyLoaderIndex, stored?.RowId) { IsGroundcover = stored?.IsGroundcover ?? false };
@@ -511,7 +541,7 @@ public class PluginSortOrderVariety : ASortOrderVariety<SortItemKey<string>, Plu
 
         var visible = current.Select(entry => entry.Key.Key).ToHashSet();
         var tombstones = StoredRows(sortOrder.SortOrderId, latestDb);
-        return Reconcile(current, loadoutData, key => !visible.Contains(key) ? tombstones.GetValueOrDefault(key) : null);
+        return Reconcile(current, loadoutData, key => !visible.Contains(key) ? tombstones.GetValueOrDefault(key) : null, _generated);
     }
 
     /// <summary>

@@ -162,6 +162,10 @@ public interface ILoadoutManager
     /// Groups in <paramref name="newGroups"/> were just installed: their own rows are not slots of the block, so they go
     /// in at their listed place the way a group without a row does, and a block's winner never takes the top slot a new
     /// install was given above the user's later mods.
+    /// A group that has no place yet (new, or without a row) is kept below any generated output group it did not
+    /// outrank before: where the request lists it above one, it goes directly below that output, and
+    /// <see cref="GroupOrderResult.LoweredBelowOutputs"/> names the pair. <see cref="GroupOrderResult.Resolved"/> is the
+    /// order the transaction writes, with that applied.
     /// </summary>
     GroupOrderResult SetGroupOrder(LoadoutId loadoutId, IReadOnlyList<LoadoutItemGroupId> winnerToLoser, ITransaction tx, IReadOnlySet<LoadoutItemGroupId>? newGroups = null);
 
@@ -185,6 +189,12 @@ public interface ILoadoutManager
     /// The move is refused, and nothing is written, when the resulting order would break a group rule.
     /// </summary>
     ValueTask<ConflictMoveResult> ResolveFileConflicts(LoadoutItemGroupPriorityId[] winnerIds, LoadoutItemGroupPriorityId loserId);
+
+    /// <summary>
+    /// What <see cref="ResolveFileConflicts"/> would answer for the same arguments, without writing anything: the rule
+    /// the move would break, or <see cref="ConflictMoveResult.Moved"/> when it would go through.
+    /// </summary>
+    ConflictMoveResult CheckFileConflictMove(LoadoutItemGroupPriorityId[] winnerIds, LoadoutItemGroupPriorityId loserId);
 
     /// <summary>
     /// Make items in <paramref name="loserIds"/> lose all file conflicts.

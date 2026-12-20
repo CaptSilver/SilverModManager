@@ -165,6 +165,7 @@ public class ToolManagerMountTests(ITestOutputHelper helper) : AStubbedGameTest<
         public string Name => "Recording tool";
         public ToolOutput Output => output;
         public bool DisableOwnOutputDuringRun => false;
+        public GeneratedOutputId? OutputId => null;
         public IReadOnlyList<string> IgnoredOutput => [];
 
         public IJobTask<ITool, Unit> StartJob(Loadout.ReadOnly loadout, IJobMonitor monitor, CancellationToken cancellationToken)

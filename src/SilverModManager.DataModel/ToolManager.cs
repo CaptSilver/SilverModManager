@@ -42,21 +42,21 @@ public class ToolManager : IToolManager
         return _tools[loadout.Game.GameId].Concat(_providers.SelectMany(p => p.GetTools(loadout)));
     }
 
-    private static string? GameFolderGroup(ITool tool) => tool is IToolWithOutput { Output: ToolOutput.GameFolder output }
-        ? output.GroupName
+    private static ToolOutputGroup? GameFolderGroup(ITool tool) => tool is IToolWithOutput { Output: ToolOutput.GameFolder output } withOutput
+        ? new ToolOutputGroup(output.GroupName, withOutput.OutputId)
         : null;
 
-    private static string? OutputGroupName(ITool tool) => tool is IToolWithOutput { Output: var output }
+    private static ToolOutputGroup? OutputGroup(ITool tool) => tool is IToolWithOutput { Output: var output } withOutput
         ? output switch
         {
-            ToolOutput.GameFolder gameFolder => gameFolder.GroupName,
-            ToolOutput.DeclaredFolder declared => declared.GroupName,
+            ToolOutput.GameFolder gameFolder => new ToolOutputGroup(gameFolder.GroupName, withOutput.OutputId),
+            ToolOutput.DeclaredFolder declared => new ToolOutputGroup(declared.GroupName, withOutput.OutputId),
             _ => null,
         }
         : null;
 
-    private static string? OwnGroupToDisable(ITool tool) => tool is IToolWithOutput { DisableOwnOutputDuringRun: true, Output: ToolOutput.DeclaredFolder output }
-        ? output.GroupName
+    private static ToolOutputGroup? OwnGroupToDisable(ITool tool) => tool is IToolWithOutput { DisableOwnOutputDuringRun: true, Output: ToolOutput.DeclaredFolder output } withOutput
+        ? new ToolOutputGroup(output.GroupName, withOutput.OutputId)
         : null;
 
     /// <inheritdoc />
@@ -83,7 +83,7 @@ public class ToolManager : IToolManager
         // A tool that regenerates all of its output must not read last run's: the group goes off before the apply
         // takes it from disk. A run that fails turns it back on, and one that succeeds has replaced it already.
         var isGame = tool is IRunGameTool;
-        string? disabledGroup = null;
+        ToolOutputGroup? disabledGroup = null;
         if (OwnGroupToDisable(tool) is { } ownGroup && await _outputCapture.SetEnabled(loadout.LoadoutId, ownGroup, enabled: false))
             disabledGroup = ownGroup;
 
@@ -120,17 +120,19 @@ public class ToolManager : IToolManager
         // What reached Overrides during the run is the tool's output. It belongs in the tool's group, which ranks
         // above the mods; left in Overrides it would be mixed with everything else the user changed by hand.
         var moved = 0;
-        if (overridesBefore is not null && GameFolderGroup(tool) is { } groupName && tool is IToolWithOutput withOutput)
+        if (overridesBefore is not null && GameFolderGroup(tool) is { } outputGroup && tool is IToolWithOutput withOutput)
         {
             var ingested = appliedLoadout.Rebase();
-            moved = await _outputCapture.MoveOverridesDelta(ingested, overridesBefore, _outputCapture.SnapshotOverrides(ingested), groupName, withOutput.IgnoredOutput);
+            moved = await _outputCapture.MoveOverridesDelta(ingested, overridesBefore, _outputCapture.SnapshotOverrides(ingested), outputGroup, withOutput.IgnoredOutput);
         }
 
         // After the ingest and the output move: what the tool wrote outside the busy mounts is in the loadout by now.
         if (busyRoots.Count > 0) throw MountStillInUseException.For(tool.Name, busyRoots);
 
         var summary = (tool as IToolWithRunSummary)?.LastRun;
-        return new ToolRunOutcome(appliedLoadout.Rebase(), OutputGroupName(tool), summary?.ExitCode, moved + (summary?.CapturedFiles ?? 0));
+        var finished = appliedLoadout.Rebase();
+        var groupName = OutputGroup(tool) is { } target ? _outputCapture.GroupNameOf(finished.LoadoutId, target) : null;
+        return new ToolRunOutcome(finished, groupName, summary?.ExitCode, moved + (summary?.CapturedFiles ?? 0));
     }
 
     // A game's launch session mounts for itself, between its own apply and ingest; a tool run has only this apply and

@@ -26,6 +26,7 @@ public static class DiagnosticActionHandlerServices
             .AddFreedesktopTrash()
             .AddDiagnosticActionHandler<DismissGameMovedActionHandler>()
             .AddDiagnosticActionHandler<DismissDiagnosticSubjectsActionHandler>()
+            .AddDiagnosticActionHandler<LoadGroupAfterActionHandler>()
             .AddDiagnosticActionHandler<VerifyGameFilesInSteamActionHandler>()
             .AddDiagnosticActionHandler<MoveHostFolderIntoGameActionHandler>();
     }

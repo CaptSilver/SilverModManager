@@ -43,6 +43,30 @@ public class DiagnosticActionsTests
     }
 
     [Fact]
+    public void LoadGroupAfterRoundTripsBothGroups()
+    {
+        var action = DiagnosticActions.LoadGroupAfter(EntityId.From(0x10), EntityId.From(0x20));
+
+        action.Id.Should().Be(DiagnosticActions.LoadGroupAfterId);
+        action.Label.Should().Be("Load after them");
+        action.Note.Should().Contain("revisions");
+        var (group, other) = DiagnosticActions.ParseLoadGroupAfter(action.Arguments);
+        group.Should().Be(LoadoutItemGroupId.From(EntityId.From(0x10)));
+        other.Should().Be(LoadoutItemGroupId.From(EntityId.From(0x20)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void ParseLoadGroupAfterRejectsTheWrongArgumentCount(int count)
+    {
+        var act = () => DiagnosticActions.ParseLoadGroupAfter([.. Enumerable.Repeat("1", count)]);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void RemoveLoadoutFilesRoundTrips()
     {
         GamePath[] paths = [new(LocationId.Game, "a.dll"), new(LocationId.From("Saves"), "b c/d.sav")];

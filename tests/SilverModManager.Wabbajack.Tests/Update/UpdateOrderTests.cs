@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using NexusMods.Paths;
 using SilverModManager.Abstractions.Games.LoadOrder;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
 using SilverModManager.Games.CreationEngine.SortOrder;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.MnemonicDB.Abstractions.ElementComparers;
@@ -72,6 +73,39 @@ public class UpdateOrderTests(ITestOutputHelper helper) : InstallTestBase<Update
         LoadoutManager.SetGroupOrder(loadout.LoadoutId, winnerToLoser.Select(n => ModGroup(group, n).LoadoutItemGroupId).ToArray(), tx);
         await tx.Commit();
     }
+
+    /// <summary>
+    /// A generated output group put among the group's mods: <paramref name="winnerToLoser"/> is every mod and the output,
+    /// winner first, and the mods keep their relative order.
+    /// </summary>
+    private async Task<LoadoutItemGroupId> AddOutputAmong(WabbajackModlistLoadoutGroup.ReadOnly group, Loadout.ReadOnly loadout, params string[] winnerToLoser)
+    {
+        LoadoutItemGroupId output;
+        using (var tx = Connection.BeginTransaction())
+        {
+            var added = AddEmptyGroup(tx, loadout.LoadoutId, "DynDOLOD Output");
+            tx.Add(added, LoadoutItemGroup.GeneratedOutputGroup, "dyndolod");
+            var top = LoadoutItemGroupPriority.FindByLoadout(Connection.Db, loadout.LoadoutId).Max(r => r.Priority.Value);
+            _ = new LoadoutItemGroupPriority.New(tx) { LoadoutId = loadout.LoadoutId, TargetId = added, Priority = ConflictPriority.From(top + 1) };
+            output = LoadoutItemGroupId.From((await tx.Commit())[added].Value);
+        }
+
+        using (var tx = Connection.BeginTransaction())
+        {
+            var ids = winnerToLoser.Select(n => n == "O" ? output : ModGroup(group, n).LoadoutItemGroupId).ToArray();
+            LoadoutManager.SetGroupOrder(loadout.LoadoutId, ids, tx);
+            await tx.Commit();
+        }
+        return output;
+    }
+
+    private ulong PriorityOf(WabbajackModlistLoadoutGroup.ReadOnly group, string name)
+        => LoadoutItemGroupPriority.FindByTarget(Connection.Db, ModGroup(group, name).LoadoutItemGroupId).Single().Priority.Value;
+
+    private ulong PriorityOf(LoadoutItemGroupId group) => LoadoutItemGroupPriority.FindByTarget(Connection.Db, group).Single().Priority.Value;
+
+    private string[] DroppedItems(Loadout.ReadOnly loadout)
+        => ModOrderDroppedEntry.FindByLoadout(Connection.Db, loadout.LoadoutId).Select(e => e.Item).ToArray();
 
     private async Task UserSwitchesOff(WabbajackModlistLoadoutGroup.ReadOnly group, string name)
     {
@@ -268,5 +302,52 @@ public class UpdateOrderTests(ITestOutputHelper helper) : InstallTestBase<Update
         IsOff(updated, "A").Should().BeFalse("without the old profile the list's order and flags are applied in full");
         IsOff(updated, "C").Should().BeTrue();
         _log.Messages(LogLevel.Warning).Should().Contain(m => m.Contains(UpdateOrderPlanner.InstalledVersionGoneWarning));
+    }
+
+    [Fact]
+    public async Task AModTheListAddedAtASlotAboveAnOutputEndsBelowItAndIsNamed()
+    {
+        var loadout = await CreateLoadout();
+        var one = await AddList("+A\n+B\n+C\n", ["A", "B", "C"]);
+        var two = await AddList("+X\n+A\n+B\n+C\n", ["A", "B", "C", "X"]);
+        var (_, group) = await Install(loadout, one, Options);
+        var output = await AddOutputAmong(group, loadout, "A", "O", "B", "C");
+
+        var updated = await Update(loadout, two, group);
+
+        PriorityOf(updated, "X").Should().BeLessThan(PriorityOf(output), "a mod the list added must not replace the output's files");
+        PriorityOf(updated, "A").Should().BeGreaterThan(PriorityOf(output));
+        DroppedItems(Refresh(loadout)).Should().ContainSingle().Which.Should().Contain("X");
+    }
+
+    [Fact]
+    public async Task AKeptModTheListMovedThatAlreadyOutrankedTheOutputStaysAboveItAndIsNotNamed()
+    {
+        var loadout = await CreateLoadout();
+        var one = await AddList("+A\n+B\n+C\n", ["A", "B", "C"]);
+        var two = await AddList("+B\n+A\n+C\n", ["A", "B", "C"]);
+        var (_, group) = await Install(loadout, one, Options);
+        var output = await AddOutputAmong(group, loadout, "A", "B", "O", "C");
+
+        var updated = await Update(loadout, two, group);
+
+        OrderOf(updated).Should().Equal("B", "A", "C");
+        PriorityOf(updated, "A").Should().BeGreaterThan(PriorityOf(output));
+        DroppedItems(Refresh(loadout)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AKeptModTheListMovedFromBelowTheOutputToAboveItStaysBelowAndIsNamed()
+    {
+        var loadout = await CreateLoadout();
+        var one = await AddList("+A\n+B\n+C\n", ["A", "B", "C"]);
+        var two = await AddList("+C\n+A\n+B\n", ["A", "B", "C"]);
+        var (_, group) = await Install(loadout, one, Options);
+        var output = await AddOutputAmong(group, loadout, "A", "B", "O", "C");
+
+        var updated = await Update(loadout, two, group);
+
+        PriorityOf(updated, "C").Should().BeLessThan(PriorityOf(output), "C was below the output and the list's move must not lift it over");
+        DroppedItems(Refresh(loadout)).Should().ContainSingle().Which.Should().Contain("C");
     }
 }

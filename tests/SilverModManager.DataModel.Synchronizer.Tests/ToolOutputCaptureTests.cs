@@ -3,10 +3,14 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NexusMods.Hashing.xxHash3;
 using NexusMods.Paths;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.Games.TestFramework;
+using SilverModManager.Sdk.Errors;
+using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Hashes;
 using SilverModManager.Sdk.Loadouts;
@@ -75,7 +79,7 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
         var loadout = await CreateLoadout();
         var folder = OutputFolder(("meshes/a.nif", "mesh"), ("X.esp", "plugin"), ("X.log", "noise"));
 
-        var result = await Capture.CaptureFolder(loadout, folder, Data, GroupName, IgnoreLogs);
+        var result = await Capture.CaptureFolder(loadout, folder, Data, new ToolOutputGroup(GroupName, null), IgnoreLogs);
 
         result.FileCount.Should().Be(2);
         var group = GroupsNamed(Refresh(loadout), GroupName);
@@ -92,7 +96,7 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
         var loadout = await CreateLoadout();
         var folder = OutputFolder(("meshes/a.nif", "backed up bytes"));
 
-        await Capture.CaptureFolder(loadout, folder, Data, GroupName, []);
+        await Capture.CaptureFolder(loadout, folder, Data, new ToolOutputGroup(GroupName, null), []);
 
         var identity = FileIdentity.XxHash3(Encoding.UTF8.GetBytes("backed up bytes").xxHash3());
         (await FileStore.HaveFile(identity)).Should().BeTrue();
@@ -106,7 +110,7 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
         var mod = await ModWithPriority(loadout, "Mod", 7, "Data/other.nif");
         var folder = OutputFolder(("meshes/a.nif", "mesh"));
 
-        var result = await Capture.CaptureFolder(loadout, folder, Data, GroupName, []);
+        var result = await Capture.CaptureFolder(loadout, folder, Data, new ToolOutputGroup(GroupName, null), []);
 
         var rows = PriorityRows(Refresh(loadout), result.Group).ToList();
         rows.Should().ContainSingle();
@@ -120,7 +124,7 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
         await ModWithPriority(loadout, "LOD mod", 5, "Data/meshes/a.nif");
         var folder = OutputFolder(("meshes/a.nif", "captured bytes"));
 
-        await Capture.CaptureFolder(loadout, folder, Data, GroupName, []);
+        await Capture.CaptureFolder(loadout, folder, Data, new ToolOutputGroup(GroupName, null), []);
         loadout = await Synchronizer.Synchronize(Refresh(loadout));
 
         var disk = loadout.InstallationInstance.Locations.ToAbsolutePath(Mesh);
@@ -134,11 +138,11 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
     public async Task ASecondCaptureReplacesTheItemsAndKeepsTheGroupAndItsPriorityRow()
     {
         var loadout = await CreateLoadout();
-        var first = await Capture.CaptureFolder(loadout, OutputFolder(("meshes/a.nif", "one"), ("old.esp", "gone soon")), Data, GroupName, []);
+        var first = await Capture.CaptureFolder(loadout, OutputFolder(("meshes/a.nif", "one"), ("old.esp", "gone soon")), Data, new ToolOutputGroup(GroupName, null), []);
         loadout = await Synchronizer.Synchronize(Refresh(loadout));
         var priorityBefore = PriorityRows(loadout, first.Group).Single();
 
-        var second = await Capture.CaptureFolder(loadout, OutputFolder(("meshes/a.nif", "two")), Data, GroupName, []);
+        var second = await Capture.CaptureFolder(loadout, OutputFolder(("meshes/a.nif", "two")), Data, new ToolOutputGroup(GroupName, null), []);
 
         second.Group.Should().Be(first.Group);
         FilesOf(GroupsNamed(Refresh(loadout), GroupName)).Select(f => f.Path).Should().Equal(Mesh);
@@ -154,11 +158,13 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
     public async Task ACaptureWithNothingToKeepRefusesInsteadOfEmptyingTheGroup()
     {
         var loadout = await CreateLoadout();
-        await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "kept")), Data, GroupName, []);
+        await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "kept")), Data, new ToolOutputGroup(GroupName, null), []);
 
-        var act = () => Capture.CaptureFolder(Refresh(loadout), OutputFolder(("only.log", "noise")), Data, GroupName, IgnoreLogs);
+        var act = () => Capture.CaptureFolder(Refresh(loadout), OutputFolder(("only.log", "noise")), Data, new ToolOutputGroup(GroupName, null), IgnoreLogs);
 
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{GroupName}*");
+        var refusal = (await act.Should().ThrowAsync<EmptyToolOutputException>().WithMessage($"*{GroupName}*")).Which;
+        refusal.Should().BeAssignableTo<UserFacingException>();
+        refusal.GroupName.Should().Be(GroupName);
         FilesOf(GroupsNamed(Refresh(loadout), GroupName)).Should().ContainSingle();
     }
 
@@ -177,7 +183,7 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
         var loadout = await CreateLoadout();
         var (collection, mod) = await CollectionNamedLikeTheOutput(loadout);
 
-        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("meshes/a.nif", "mesh")), Data, GroupName, []);
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("meshes/a.nif", "mesh")), Data, new ToolOutputGroup(GroupName, null), []);
 
         result.Group.Value.Should().NotBe(collection.Id);
         Refresh(collection).AsLoadoutItemGroup().Children.Select(c => c.Id).Should().Equal(mod.Value);
@@ -189,9 +195,9 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
     {
         var loadout = await CreateLoadout();
         var (collection, _) = await CollectionNamedLikeTheOutput(loadout);
-        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("a.esp", "x")), Data, GroupName, []);
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("a.esp", "x")), Data, new ToolOutputGroup(GroupName, null), []);
 
-        (await Capture.SetEnabled(loadout.LoadoutId, GroupName, enabled: false)).Should().BeTrue();
+        (await Capture.SetEnabled(loadout.LoadoutId, new ToolOutputGroup(GroupName, null), enabled: false)).Should().BeTrue();
 
         Refresh(collection).AsLoadoutItemGroup().AsLoadoutItem().IsDisabled.Should().BeFalse();
         LoadoutItem.Load(Connection.Db, result.Group.Value).IsDisabled.Should().BeTrue();
@@ -202,10 +208,148 @@ public class ToolOutputCaptureTests(ITestOutputHelper helper) : ACyberpunkIsolat
     {
         var loadout = await CreateLoadout();
         await CollectionNamedLikeTheOutput(loadout);
-        var first = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("a.esp", "one")), Data, GroupName, []);
+        var first = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("a.esp", "one")), Data, new ToolOutputGroup(GroupName, null), []);
 
-        var second = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "two")), Data, GroupName, []);
+        var second = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "two")), Data, new ToolOutputGroup(GroupName, null), []);
 
         second.Group.Should().Be(first.Group);
+    }
+    private static readonly GeneratedOutputId Lod = new("dyndolod");
+    private static readonly GeneratedOutputId Other = new("bashed-patch");
+
+    private ToolOutputGroup Marked(GeneratedOutputId id, string name = GroupName) => new(name, id);
+
+    private static ToolOutputGroup Plain(string name = GroupName) => new(name, null);
+
+    private GeneratedOutputId? MarkerOf(LoadoutId loadout, LoadoutItemGroupId group)
+        => GeneratedOutputGroups.In(Connection.Db, loadout).TryGetValue(group, out var id) ? id : null;
+
+    private async Task Rename(LoadoutItemGroupId group, string name)
+    {
+        using var tx = Connection.BeginTransaction();
+        tx.Add(group.Value, LoadoutItem.Name, name);
+        await tx.Commit();
+    }
+
+    private int TopLevelGroups(Loadout.ReadOnly loadout, params string[] names)
+        => LoadoutItem.FindByLoadout(Connection.Db, loadout.LoadoutId).OfTypeLoadoutItemGroup()
+            .Count(g => names.Contains(g.AsLoadoutItem().Name));
+
+    [Fact]
+    public async Task ACaptureWithAnOutputIdCreatesAGroupCarryingThatId()
+    {
+        var loadout = await CreateLoadout();
+
+        var result = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "x")), Data, Marked(Lod), []);
+
+        MarkerOf(loadout.LoadoutId, result.Group).Should().Be(Lod);
+        PriorityRows(Refresh(loadout), result.Group).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ASecondCaptureReusesTheMarkedGroupAfterItWasRenamedAndMakesNoSecondGroup()
+    {
+        var loadout = await CreateLoadout();
+        var first = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "one")), Data, Marked(Lod), []);
+        await Rename(first.Group, "My own name for the LOD");
+
+        var second = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "two")), Data, Marked(Lod), []);
+
+        second.Group.Should().Be(first.Group);
+        TopLevelGroups(Refresh(loadout), GroupName, "My own name for the LOD").Should().Be(1);
+        FilesOf(GroupsNamed(Refresh(loadout), "My own name for the LOD")).Select(f => f.Path).Should().Equal(new GamePath(LocationId.Game, "Data/b.esp"));
+    }
+
+    [Fact]
+    public async Task APlainGroupWithTheExpectedNameAndNothingAboveItIsReusedAndMarkedKeepingItsPriorityRow()
+    {
+        var loadout = await CreateLoadout();
+        var plain = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "old")), Data, Plain(), []);
+        var priorityBefore = PriorityRows(Refresh(loadout), plain.Group).Single();
+
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "new")), Data, Marked(Lod), []);
+
+        result.Group.Should().Be(plain.Group);
+        MarkerOf(loadout.LoadoutId, result.Group).Should().Be(Lod);
+        PriorityRows(Refresh(loadout), result.Group).Should().ContainSingle().Which.Should().Be(priorityBefore);
+        TopLevelGroups(Refresh(loadout), GroupName).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task APlainGroupWithAModAboveItIsReusedButStaysUnmarked()
+    {
+        var loadout = await CreateLoadout();
+        var plain = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "old")), Data, Plain(), []);
+        await ModWithPriority(Refresh(loadout), "Mod above", 10_000, "Data/other.nif");
+
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "new")), Data, Marked(Lod), []);
+
+        result.Group.Should().Be(plain.Group);
+        MarkerOf(loadout.LoadoutId, result.Group).Should().BeNull("marking it would put its position under the output order's control and could change a winner");
+        TopLevelGroups(Refresh(loadout), GroupName).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ACollectionWithTheSameNameIsNeitherEmptiedNorReusedForATargetWithAnId()
+    {
+        var loadout = await CreateLoadout();
+        var (collection, mod) = await CollectionNamedLikeTheOutput(loadout);
+
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("meshes/a.nif", "mesh")), Data, Marked(Lod), []);
+
+        result.Group.Value.Should().NotBe(collection.Id);
+        Refresh(collection).AsLoadoutItemGroup().Children.Select(c => c.Id).Should().Equal(mod.Value);
+        MarkerOf(loadout.LoadoutId, result.Group).Should().Be(Lod);
+        LoadoutItem.FindByLoadout(Connection.Db, loadout.LoadoutId).Count(i => i.Name == GroupName).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ATargetWithoutAnIdReusesAGroupThatIsMarkedAndMakesNoDuplicate()
+    {
+        var loadout = await CreateLoadout();
+        var marked = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "one")), Data, Marked(Lod), []);
+
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "two")), Data, Plain(), []);
+
+        result.Group.Should().Be(marked.Group);
+        MarkerOf(loadout.LoadoutId, result.Group).Should().Be(Lod, "reusing the group by name leaves its marker alone");
+        TopLevelGroups(Refresh(loadout), GroupName).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ATargetWithAnotherIdLeavesAGroupMarkedForAnotherOutputAlone()
+    {
+        var loadout = await CreateLoadout();
+        var theirs = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "theirs")), Data, Marked(Other), []);
+
+        var result = await Capture.CaptureFolder(Refresh(loadout), OutputFolder(("b.esp", "mine")), Data, Marked(Lod), []);
+
+        result.Group.Should().NotBe(theirs.Group);
+        MarkerOf(loadout.LoadoutId, result.Group).Should().Be(Lod);
+        MarkerOf(loadout.LoadoutId, theirs.Group).Should().Be(Other);
+        FilesOf(LoadoutItemGroup.Load(Connection.Db, theirs.Group.Value)).Select(f => f.Path).Should().Equal(new GamePath(LocationId.Game, "Data/a.esp"));
+    }
+
+    [Fact]
+    public async Task SetEnabledSwitchesTheMarkedGroupAfterARename()
+    {
+        var loadout = await CreateLoadout();
+        var result = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "x")), Data, Marked(Lod), []);
+        await Rename(result.Group, "Renamed");
+
+        (await Capture.SetEnabled(loadout.LoadoutId, Marked(Lod), enabled: false)).Should().BeTrue();
+
+        LoadoutItem.Load(Connection.Db, result.Group.Value).IsDisabled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GroupNameOfIsTheCurrentNameOfTheMarkedGroupAndTheTargetsNameWhenThereIsNone()
+    {
+        var loadout = await CreateLoadout();
+        Capture.GroupNameOf(loadout.LoadoutId, Marked(Lod)).Should().Be(GroupName);
+        var result = await Capture.CaptureFolder(loadout, OutputFolder(("a.esp", "x")), Data, Marked(Lod), []);
+        await Rename(result.Group, "Renamed");
+
+        Capture.GroupNameOf(loadout.LoadoutId, Marked(Lod)).Should().Be("Renamed");
     }
 }

@@ -150,6 +150,18 @@ public class PluginsFileOrderingTests
     }
 
     [Fact]
+    public async Task ANewPluginStoredInFrontOfAGeneratedOne_IsWrittenAfterItWhenItListsItAsAMaster()
+    {
+        // The load order puts a new plugin ahead of DynDOLOD.esp so the next LOD run sees it; a plugin that needs
+        // DynDOLOD.esp as a master still has to load after it.
+        var game = Game(new Dictionary<string, string[]> { ["Patch.esp"] = ["DynDOLOD.esp"] });
+
+        var lines = await Lines(game, new AsteriskMechanism(), ["Patch.esp", "DynDOLOD.esp", "Occlusion.esp"], [Row("Patch.esp", 0), Row("DynDOLOD.esp", 1), Row("Occlusion.esp", 2)]);
+
+        lines.Should().Equal("*DynDOLOD.esp", "*Patch.esp", "*Occlusion.esp");
+    }
+
+    [Fact]
     public async Task AMasterPlacedBelowAPlugin_StillComesFirst()
     {
         var lines = await Lines(Game(NoMasters), new AsteriskMechanism(), ["A.esp", "Core.esm"], [Row("A.esp", 0), Row("Core.esm", 1)]);

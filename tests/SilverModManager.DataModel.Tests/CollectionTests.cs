@@ -1,6 +1,11 @@
 using FluentAssertions;
 using SilverModManager.Abstractions.Collections;
+using Microsoft.Extensions.DependencyInjection;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Conflicts;
+using SilverModManager.DataModel.Tools;
+using SilverModManager.Sdk.Games;
 using SilverModManager.Collections;
 using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
@@ -98,6 +103,63 @@ public class CollectionTests(ITestOutputHelper helper) : ANexusCollectionTest<Co
         NexusCollectionLoadoutGroup.Collection.Contains(other).Should().BeTrue();
         NexusCollectionLoadoutGroup.Revision.Contains(other).Should().BeTrue();
         NexusCollectionLoadoutGroup.LibraryFile.Contains(other).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ACloneGivesEachChildOnePriorityRowAboveTheGroupsItWasCopiedFromInTheSourceOrder()
+    {
+        var loadout = await CreateLoadout();
+        await AddNexusCollection(loadout, SourceName, collectionId: 1, revisionId: 11, childCount: 3);
+
+        // Ranked in an order unlike their creation order, so the clone has to carry the ranking over.
+        var sourceByName = ChildIds(FindCollection(SourceName).Id).ToDictionary(id => Item(id).Name);
+        foreach (var index in new[] { 2, 0, 1 })
+            await AddPriority(loadout, LoadoutItemGroupId.From(sourceByName[$"{SourceName} mod {index}"]));
+
+        var newId = await CollectionCreator.MakeEditableLocalCollection(LoadoutManager, Connection, FindCollection(SourceName).AsCollectionGroup(), CloneName);
+
+        var cloneByName = ChildIds(CollectionGroup.Load(Connection.Db, newId).Id).ToDictionary(id => Item(id).Name);
+        var rows = LoadoutItemGroupPriority.FindByLoadout(Connection.Db, loadout.LoadoutId).ToList();
+        var cloneIds = cloneByName.Values.Select(LoadoutItemGroupId.From).ToHashSet();
+        ulong PriorityOf(string name) => rows.Single(row => row.TargetId == LoadoutItemGroupId.From(cloneByName[name])).Priority.Value;
+
+        cloneIds.Should().HaveCount(3);
+        foreach (var id in cloneIds) rows.Count(row => row.TargetId == id).Should().Be(1);
+
+        PriorityOf($"{SourceName} mod 2").Should().BeLessThan(PriorityOf($"{SourceName} mod 0"));
+        PriorityOf($"{SourceName} mod 0").Should().BeLessThan(PriorityOf($"{SourceName} mod 1"));
+
+        var lowestClone = rows.Where(row => cloneIds.Contains(row.TargetId)).Min(row => row.Priority.Value);
+        rows.Where(row => !cloneIds.Contains(row.TargetId)).Should().NotBeEmpty()
+            .And.OnlyContain(row => row.Priority.Value < lowestClone);
+    }
+
+    [Fact]
+    public async Task ACloneLandsBelowAnExistingOutputGroupAndKeepsItsOrder()
+    {
+        var loadout = await CreateLoadout();
+        await AddNexusCollection(loadout, SourceName, collectionId: 1, revisionId: 11, childCount: 3);
+        var sourceByName = ChildIds(FindCollection(SourceName).Id).ToDictionary(id => Item(id).Name);
+        foreach (var index in new[] { 1, 2, 0 })
+            await AddPriority(loadout, LoadoutItemGroupId.From(sourceByName[$"{SourceName} mod {index}"]));
+
+        var folder = TemporaryFileManager.CreateFolder().Path;
+        File.WriteAllText((folder / "tool.txt").GetFullPath(), "what the tool wrote");
+        var output = (await ServiceProvider.GetRequiredService<ToolOutputCapture>()
+            .CaptureFolder(loadout, folder, new GamePath(LocationId.Game, "Data"), new ToolOutputGroup("Tool output", new GeneratedOutputId("some-output")), [])).Group;
+
+        var newId = await CollectionCreator.MakeEditableLocalCollection(LoadoutManager, Connection, FindCollection(SourceName).AsCollectionGroup(), CloneName);
+
+        var cloneByName = ChildIds(CollectionGroup.Load(Connection.Db, newId).Id).ToDictionary(id => Item(id).Name);
+        var rows = LoadoutItemGroupPriority.FindByLoadout(Connection.Db, loadout.LoadoutId).ToList();
+        ulong PriorityOf(LoadoutItemGroupId group) => rows.Single(row => row.TargetId == group).Priority.Value;
+        ulong CloneOf(int index) => PriorityOf(LoadoutItemGroupId.From(cloneByName[$"{SourceName} mod {index}"]));
+
+        CloneOf(0).Should().BeLessThan(PriorityOf(output));
+        CloneOf(1).Should().BeLessThan(CloneOf(2));
+        CloneOf(2).Should().BeLessThan(CloneOf(0));
+        CloneOf(1).Should().BeGreaterThan(PriorityOf(LoadoutItemGroupId.From(sourceByName[$"{SourceName} mod 0"])), "a clone still ranks above the groups it was copied from");
+        PriorityOf(output).Should().BeGreaterThan(CloneOf(0));
     }
 
     private NexusCollectionLoadoutGroup.ReadOnly FindCollection(string name)

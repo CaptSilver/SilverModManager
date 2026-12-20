@@ -101,6 +101,140 @@ public class PluginReconcileTests
         Order(result).Should().Equal("a.esp", "far.esp");
     }
 
+    private static readonly GeneratedPlugins Lod = new(["DynDOLOD.esp", "Occlusion.esp"]);
+
+    private static IReadOnlyList<(PluginSortData SortedEntry, PluginLoadoutData ItemLoadoutData)> ReconcileWith(
+        GeneratedPlugins generated,
+        PluginSortData[] stored,
+        PluginLoadoutData[] loadout,
+        Func<string, PluginSortData?>? tombstone = null) =>
+        PluginSortOrderVariety.Reconcile(stored, loadout, tombstone ?? NoTombstones, generated);
+
+    [Fact]
+    public void ANewPlugin_GoesDirectlyBeforeTheFirstGeneratedPluginNotAtTheEnd()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("DynDOLOD.esp", 1)],
+            [Plugin("A.esp"), Plugin("DynDOLOD.esp"), Plugin("New.esp")]);
+
+        Order(result).Should().Equal("A.esp", "New.esp", "DynDOLOD.esp");
+        result.Select(r => r.SortedEntry.SortIndex).Should().Equal(0, 1, 2);
+    }
+
+    [Fact]
+    public void ANewPlugin_WithGeneratedPluginsInTheTail_LeavesTheTailWhereItIs()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("DynDOLOD.esp", 1), Row("Tail1.esp", 2), Row("Occlusion.esp", 3), Row("Tail2.esp", 4)],
+            [Plugin("A.esp"), Plugin("DynDOLOD.esp"), Plugin("Tail1.esp"), Plugin("Occlusion.esp"), Plugin("Tail2.esp"), Plugin("New.esp")]);
+
+        Order(result).Should().Equal("A.esp", "New.esp", "DynDOLOD.esp", "Tail1.esp", "Occlusion.esp", "Tail2.esp");
+    }
+
+    [Fact]
+    public void ANewPlugin_GoesBeforeWhicheverGeneratedPluginComesFirstInTheList()
+    {
+        // Occlusion.esp ranks after DynDOLOD.esp but is listed first, so it is the insertion point.
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("Occlusion.esp", 1), Row("DynDOLOD.esp", 2)],
+            [Plugin("A.esp"), Plugin("Occlusion.esp"), Plugin("DynDOLOD.esp"), Plugin("New.esp")]);
+
+        Order(result).Should().Equal("A.esp", "New.esp", "Occlusion.esp", "DynDOLOD.esp");
+    }
+
+    [Fact]
+    public void NewPlugins_WithNoGeneratedPluginInTheOrder_GoAtTheEndAsBefore()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0)],
+            [Plugin("A.esp"), Plugin("zeta.esp"), Plugin("alpha.esp")]);
+
+        Order(result).Should().Equal("A.esp", "alpha.esp", "zeta.esp");
+    }
+
+    [Fact]
+    public void ANewMaster_GoesBeforeTheGeneratedPluginsWithTheOtherNewPlugins()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("DynDOLOD.esp", 1)],
+            [Plugin("A.esp"), Plugin("DynDOLOD.esp"), Plugin("zeta.esp"), Plugin("DynDOLOD.esm", master: true)]);
+
+        Order(result).Should().Equal("A.esp", "DynDOLOD.esm", "zeta.esp", "DynDOLOD.esp");
+    }
+
+    [Fact]
+    public void ANewOcclusionPlugin_GoesDirectlyAfterDynDOLOD()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("DynDOLOD.esp", 1), Row("Tail.esp", 2)],
+            [Plugin("A.esp"), Plugin("DynDOLOD.esp"), Plugin("Tail.esp"), Plugin("Occlusion.esp")]);
+
+        Order(result).Should().Equal("A.esp", "DynDOLOD.esp", "Occlusion.esp", "Tail.esp");
+    }
+
+    [Fact]
+    public void ANewDynDOLODPlugin_GoesDirectlyBeforeOcclusion()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("B.esp", 1), Row("Occlusion.esp", 2)],
+            [Plugin("A.esp"), Plugin("B.esp"), Plugin("Occlusion.esp"), Plugin("DynDOLOD.esp")]);
+
+        Order(result).Should().Equal("A.esp", "B.esp", "DynDOLOD.esp", "Occlusion.esp");
+    }
+
+    [Fact]
+    public void ANewGeneratedPlugin_WithNoOtherGeneratedPlugin_GoesAtTheEnd()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("B.esp", 1)],
+            [Plugin("A.esp"), Plugin("B.esp"), Plugin("DynDOLOD.esp")]);
+
+        Order(result).Should().Equal("A.esp", "B.esp", "DynDOLOD.esp");
+    }
+
+    [Fact]
+    public void NewOrdinaryAndNewGeneratedPlugins_OrdinaryFirstThenGeneratedInRankOrder()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0)],
+            [Plugin("A.esp"), Plugin("Occlusion.esp"), Plugin("New.esp"), Plugin("DynDOLOD.esp")]);
+
+        Order(result).Should().Equal("A.esp", "New.esp", "DynDOLOD.esp", "Occlusion.esp");
+    }
+
+    [Fact]
+    public void AReturningPlugin_StoredAfterAGeneratedPlugin_GoesBackToItsIndex()
+    {
+        var tombstones = new Dictionary<string, PluginSortData> { ["back.esp"] = Row("back.esp", 3) };
+
+        var result = ReconcileWith(Lod,
+            [Row("A.esp", 0), Row("DynDOLOD.esp", 1), Row("B.esp", 2)],
+            [Plugin("A.esp"), Plugin("DynDOLOD.esp"), Plugin("B.esp"), Plugin("Back.esp")],
+            key => tombstones.GetValueOrDefault(key));
+
+        Order(result).Should().Equal("A.esp", "DynDOLOD.esp", "B.esp", "Back.esp");
+    }
+
+    [Fact]
+    public void AnEarlyLoader_StillGoesIntoTheLockedRows_WhenAGeneratedPluginIsPresent()
+    {
+        var result = ReconcileWith(Lod,
+            [Row("Skyrim.esm", 0, early: 0), Row("DynDOLOD.esp", 1)],
+            [Plugin("Skyrim.esm", early: 0), Plugin("Update.esm", early: 1), Plugin("DynDOLOD.esp"), Plugin("New.esp")]);
+
+        Order(result).Should().Equal("Skyrim.esm", "Update.esm", "New.esp", "DynDOLOD.esp");
+    }
+
+    [Fact]
+    public void GeneratedPlugins_AreMatchedByNameWithoutRegardToCase_AndRankedInListOrder()
+    {
+        Lod.IsGenerated("dyndolod.ESP").Should().BeTrue();
+        Lod.IsGenerated("Other.esp").Should().BeFalse();
+        Lod.Rank("OCCLUSION.esp").Should().Be(1);
+        Lod.Rank("Other.esp").Should().BeNull();
+        GeneratedPlugins.None.IsGenerated("DynDOLOD.esp").Should().BeFalse();
+    }
+
     [Fact]
     public void ANewEarlyLoader_JoinsTheLockedRowsAtTheTopInGameOrder()
     {

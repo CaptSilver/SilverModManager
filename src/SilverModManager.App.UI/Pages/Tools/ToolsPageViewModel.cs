@@ -3,6 +3,7 @@ using SilverModManager.Sdk.Errors;
 using Avalonia.Platform.Storage;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.App.UI.Pages.Diagnostics.PrefixSetup;
@@ -352,9 +353,9 @@ internal partial class ToolsPageViewModel : APageViewModel<IToolsPageViewModel>,
         });
         if (picked.Length == 0) return;
 
-        var gameId = loadout.Game.GameId;
-        var definition = ToolDefinition.AdHoc(gameId, picked[0].FileName, picked[0].FileName);
-        await RunToolAsync(_toolFactory.Create(definition, new InstalledTool(picked[0]), gameId), token);
+        var game = loadout.InstallationInstance.GetGame();
+        var definition = ToolDefinition.AdHoc(game.GameId, picked[0].FileName, picked[0].FileName);
+        await RunToolAsync(_toolFactory.Create(definition, new InstalledTool(picked[0]), game), token);
     }
 
     public async Task AddUserTool(UserToolDraft draft)

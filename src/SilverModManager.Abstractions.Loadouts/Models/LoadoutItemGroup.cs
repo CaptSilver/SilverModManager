@@ -31,6 +31,11 @@ public partial class LoadoutItemGroup : IModelDefinition
     public static readonly MarkerAttribute SetAsideGroup = new(Namespace, nameof(SetAsideGroup)) { IsIndexed = true };
 
     /// <summary>
+    /// The id of the generated output this group holds; lookups go by it, so the group's name is free text.
+    /// </summary>
+    public static readonly StringAttribute GeneratedOutputGroup = new(Namespace, nameof(GeneratedOutputGroup)) { IsIndexed = true, IsOptional = true };
+
+    /// <summary>
     /// Children of the group.
     /// </summary>
     public static readonly BackReferenceAttribute<LoadoutItem> Children = new(LoadoutItem.Parent);

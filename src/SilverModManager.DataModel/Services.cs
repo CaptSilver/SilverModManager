@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.Abstractions.Diagnostics;
 using SilverModManager.Abstractions.Games;
+using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Diagnostics.Emitters;
 using SilverModManager.Abstractions.GC;
 using SilverModManager.Abstractions.Loadouts;
@@ -23,6 +24,7 @@ using SilverModManager.DataModel.SchemaVersions;
 using SilverModManager.DataModel.Sorting;
 using SilverModManager.DataModel.Synchronizer;
 using SilverModManager.DataModel.Synchronizer.DbFunctions;
+using SilverModManager.DataModel.Tools;
 using SilverModManager.DataModel.Undo;
 using SilverModManager.Deployment.Fuse;
 using SilverModManager.Deployment.Links;
@@ -150,6 +152,9 @@ public static class Services
         coll.AddSingleton<ILoadoutFileRemover, LoadoutFileRemover>();
         coll.AddSingleton<IHostedService, InstallNexusIdBackfill>();
         coll.AddSingleton<IHostedService, ImportedIniFilesPass>();
+        // The same graph AddGames registers; hosts that never call it still need one for the pass to start.
+        coll.TryAddSingleton(sp => new GeneratedOutputGraph(sp.GetServices<GeneratedOutputDefinition>()));
+        coll.AddSingleton<IHostedService, GeneratedOutputBackfill>();
         coll.AddSingleton<IHostedService, LoadoutSwitchLog>();
         coll.AddSingleton<IGameInstalledContentService, GameInstalledContentService>();
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IForeignDeploymentSource, VortexDeploymentSource>());
@@ -158,6 +163,7 @@ public static class Services
         coll.TryAddSingleton<GameBackupSpace>();
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEmitter, BackupSpaceEmitter>());
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEmitter, CaseVariantFolderEmitter>());
+        coll.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEmitter, GeneratedOutputLosesFilesEmitter>());
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEmitter, ModOrderDroppedEmitter>());
         coll.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEmitter, UnshareableModEmitter>());
 

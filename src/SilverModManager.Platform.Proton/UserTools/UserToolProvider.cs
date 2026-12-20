@@ -1,3 +1,4 @@
+using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.MnemonicDB.Abstractions;
@@ -15,14 +16,15 @@ public sealed class UserToolProvider(IConnection connection, ModdingToolFactory 
     /// <inheritdoc/>
     public IEnumerable<ITool> GetTools(Loadout.ReadOnly loadout)
     {
-        var gameId = loadout.Game.GameId;
+        var game = loadout.InstallationInstance.GetGame();
+        var gameId = game.GameId;
         foreach (var tool in UserTool.FindByInstallation(connection.Db, loadout.InstallationId))
         {
             if (tool.IsCatalogueTool()) continue;
 
             var exe = FileSystem.Shared.FromUnsanitizedFullPath(tool.Exe);
             var definition = ToolDefinition.AdHoc(gameId, tool.Name, exe.FileName, tool.RunVia, tool.KeepsOutput());
-            yield return factory.Create(definition, tool.ToInstalledTool(exe), gameId);
+            yield return factory.Create(definition, tool.ToInstalledTool(exe), game);
         }
     }
 }

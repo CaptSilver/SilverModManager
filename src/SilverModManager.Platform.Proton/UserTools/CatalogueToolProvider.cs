@@ -31,7 +31,7 @@ public sealed class CatalogueToolProvider(IConnection connection, ModdingToolFac
             if (definition.AppliesTo(game) is false) continue;
 
             var exe = FileSystem.Shared.FromUnsanitizedFullPath(row.Exe);
-            yield return factory.Create(definition, row.ToInstalledTool(exe), game.GameId);
+            yield return factory.Create(definition, row.ToInstalledTool(exe), game);
         }
     }
 }
