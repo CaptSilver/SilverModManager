@@ -51,6 +51,7 @@ public static class Services
             .AddSingleton<IDownloadsService, DownloadsService>()
             .AddSingleton<LibraryFileDigests>()
             .AddTransient<LibraryListing>()
+            .AddTransient<LibraryArchiveMembers>()
             .AddSingleton<IGitHubReleaseAssetSource, GitHubReleaseAssetSource>()
             .AddSingleton<IThunderstoreSource, ThunderstoreSource>()
             .AddSingleton<ILoadoutInstallCore, LoadoutInstallCore>()

@@ -95,8 +95,7 @@ public sealed class LibraryListing(IConnection connection, LibraryFileDigests di
             size = file.Size.Value;
         }
 
-        var match = kinds.OrderBy(kind => kind.Order).Select(kind => kind.Match(item)).FirstOrDefault(found => found is not null)
-                    ?? new LibraryItemKindMatch(LibraryItemKinds.Other);
+        var match = kinds.Classify(item);
 
         return new LibraryItemRow(item.Id.ToString(), item.Name, match.Kind, match.Host, match.NexusGameId, match.NexusModId, match.NexusFileId, match.ModPageId, match.ModPageName, match.Version, size, inStore, match.ThumbnailUri, dangling, loadouts, match.Note);
     }

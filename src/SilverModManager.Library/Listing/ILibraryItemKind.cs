@@ -76,3 +76,17 @@ public interface ILibraryItemKind
     /// </summary>
     LibraryItemKindMatch? Match(LibraryItem.ReadOnly item);
 }
+
+/// <summary>
+/// Picks the kind of a library item the way every listing does, so no verb repeats the lookup.
+/// </summary>
+[PublicAPI]
+public static class LibraryItemKindExtensions
+{
+    /// <summary>
+    /// The first match in <see cref="ILibraryItemKind.Order"/>, or <see cref="LibraryItemKinds.Other"/> when no kind recognises the item.
+    /// </summary>
+    public static LibraryItemKindMatch Classify(this IEnumerable<ILibraryItemKind> kinds, LibraryItem.ReadOnly item)
+        => kinds.OrderBy(kind => kind.Order).Select(kind => kind.Match(item)).FirstOrDefault(found => found is not null)
+           ?? new LibraryItemKindMatch(LibraryItemKinds.Other);
+}

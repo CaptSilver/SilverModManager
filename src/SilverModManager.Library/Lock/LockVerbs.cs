@@ -34,7 +34,9 @@ internal static class LockVerbs
         .AddVerb(() => Verify)
         .AddVerb(() => ExportLock)
         .AddVerb(() => ImportLock)
-        .AddVerb(() => LibraryListVerbs.List);
+        .AddVerb(() => LibraryListVerbs.List)
+        .AddVerb(() => LibraryMemberVerbs.Members)
+        .AddVerb(() => LibraryMemberVerbs.ExtractMember);
 
     [Verb("library verify", "Checks that the library holds every file of a lock with the locked sha256; exits 1 if any does not")]
     private static async Task<int> Verify(
