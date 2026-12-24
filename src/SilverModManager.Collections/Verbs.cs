@@ -1,14 +1,19 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Cli;
 using SilverModManager.Abstractions.Collections;
 using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Synchronizers;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
+using SilverModManager.Games.FOMOD;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Networking.NexusWebApi;
 using NexusMods.Paths;
+using SilverModManager.Sdk.Errors;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.Sdk.ProxyConsole;
 using SilverModManager.Sdk.Library;
@@ -17,10 +22,16 @@ namespace SilverModManager.Collections;
 
 internal static class Verbs
 {
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private sealed record CreatedCollectionRow(string Id, string Name, bool IsReadOnly);
+
     internal static IServiceCollection AddCollectionVerbs(this IServiceCollection collection) =>
         collection
-            .AddModule("collection", "Commands for the Nexus collections installed in a loadout")
+            .AddModule("collection", "Commands for collections in a loadout")
             .AddVerb(() => InstallCollection)
+            .AddVerb(() => CreateCollection)
+            .AddVerb(() => InstallIntoCollection)
             .AddVerb(() => RepairCollections)
             .AddVerb(() => ReapplyOrder);
 
@@ -115,5 +126,127 @@ internal static class Verbs
             ? $"{result.CollectionName}: the load order was applied again."
             : $"{result.CollectionName}: the load order was applied again; {result.Dropped} entries match no mod and are listed in the Health Check.");
         return 0;
+    }
+
+    [Verb("collection create", "Creates a new editable local collection in the given loadout")]
+    private static async Task<int> CreateCollection([Injected] IRenderer renderer,
+        [Option("l", "loadout", "Loadout to create the collection in")] Loadout.ReadOnly loadout,
+        [Option("n", "name", "Name of the new collection")] string name,
+        [Option("j", "json", "Print the created collection as JSON", true)] bool json,
+        [Injected] IConnection connection)
+    {
+        try
+        {
+            var created = await LocalCollectionInstaller.CreateLocalCollectionAsync(connection, loadout.LoadoutId, name);
+            var createdName = created.AsLoadoutItemGroup().AsLoadoutItem().Name;
+            if (json)
+            {
+                var row = new CreatedCollectionRow(created.Id.ToString(), createdName, created.IsReadOnly);
+                await renderer.TextLine(JsonSerializer.Serialize(row, CliJson.Options));
+                return 0;
+            }
+
+            await renderer.TextLine($"Created collection '{createdName}' ({created.Id}) in loadout '{loadout.Name}'.");
+            return 0;
+        }
+        catch (LoadoutVerbRefusedException refusal)
+        {
+            await renderer.TextLine(MarkdownText.ToPlain(refusal.Message));
+            return CliErrors.RefusalExitCode;
+        }
+    }
+
+    [Verb("collection install", "Installs one library/local archive or a JSON manifest batch into a local editable collection")]
+    private static async Task<int> InstallIntoCollection([Injected] IRenderer renderer,
+        [Option("l", "loadout", "Loadout containing the collection")] Loadout.ReadOnly loadout,
+        [Option("c", "collection", "Target collection name or id")] string collection,
+        [Option("i", "library-id", "Library item id (EId:...) to install", true)] string? libraryId,
+        [Option("f", "file", "Local archive file path to add and install", true)] string? file,
+        [Option("n", "name", "Override name for the installed mod group", true)] string? name,
+        [Option("fomod-choices", "fomod-choices", "Path to a JSON file containing FomodOption[] choices", true)] AbsolutePath? fomodChoices,
+        [Option("m", "manifest", "Path to a JSON file containing LocalCollectionInstallEntry[] items", true)] AbsolutePath? manifest,
+        [Option("unattended", "unattended", "Never open interactive installers; throw/report when choices are needed", true)] bool unattended,
+        [Option("continue-on-error", "continue-on-error", "Keep installing remaining manifest items after a failure", true)] bool continueOnError,
+        [Option("j", "json", "Print outcomes as JSON", true)] bool json,
+        [Injected] IConnection connection,
+        [Injected] ILibraryService libraryService,
+        [Injected] ILoadoutManager loadoutManager,
+        [Injected] IFileSystem fileSystem,
+        [Injected] CancellationToken token)
+    {
+        try
+        {
+            var hasManifest = manifest.HasValue;
+            var hasSingle = !string.IsNullOrWhiteSpace(libraryId) || !string.IsNullOrWhiteSpace(file);
+            if (hasManifest == hasSingle)
+                throw new LoadoutVerbRefusedException("Specify either --manifest or one of --library-id / --file, not both.");
+
+            var targetCollection = LocalCollectionInstaller.FindLocalCollection(connection.Db, loadout.LoadoutId, collection);
+            var installer = new LocalCollectionInstaller(connection, libraryService, loadoutManager, fileSystem);
+
+            List<LocalCollectionInstallEntry> entries;
+            if (hasManifest)
+            {
+                await using var stream = manifest!.Value.Read();
+                entries = await JsonSerializer.DeserializeAsync<List<LocalCollectionInstallEntry>>(stream, JsonOptions, token)
+                    ?? throw new LoadoutVerbRefusedException($"Manifest '{manifest.Value}' parsed as null.");
+            }
+            else
+            {
+                FomodOption[]? choices = null;
+                if (fomodChoices.HasValue)
+                {
+                    await using var stream = fomodChoices.Value.Read();
+                    choices = await JsonSerializer.DeserializeAsync<FomodOption[]>(stream, JsonOptions, token)
+                        ?? throw new LoadoutVerbRefusedException($"FOMOD choices file '{fomodChoices.Value}' parsed as null.");
+                }
+
+                entries = [new LocalCollectionInstallEntry(libraryId, file, name, choices)];
+            }
+
+            var outcomes = await installer.InstallBatchAsync(
+                entries,
+                loadout,
+                targetCollection.CollectionGroupId,
+                unattended,
+                continueOnError,
+                onProgress: hasManifest
+                    ? async (index, total, outcome) =>
+                    {
+                        var line = outcome.Error is null
+                            ? $"[{index}/{total}] OK {outcome.GroupName} ({outcome.GroupId}, {outcome.FileCount} items)"
+                            : $"[{index}/{total}] FAIL {outcome.Target}: {outcome.Error}";
+                        if (json)
+                            await Console.Error.WriteLineAsync(line);
+                        else
+                            await renderer.TextLine(line);
+                    }
+                    : null,
+                token);
+
+            var failed = outcomes.Count(o => o.Error is not null);
+            if (json)
+            {
+                await renderer.TextLine(JsonSerializer.Serialize(outcomes, CliJson.Options));
+            }
+            else if (!hasManifest)
+            {
+                var outcome = outcomes[0];
+                await renderer.TextLine(outcome.Error is null
+                    ? $"Installed '{outcome.GroupName}' ({outcome.GroupId}, {outcome.FileCount} items)."
+                    : $"Failed to install '{outcome.Target}': {outcome.Error}");
+            }
+            else
+            {
+                await renderer.TextLine($"Completed {outcomes.Count} item(s): {outcomes.Count - failed} succeeded, {failed} failed.");
+            }
+
+            return failed > 0 ? 1 : 0;
+        }
+        catch (LoadoutVerbRefusedException refusal)
+        {
+            await renderer.TextLine(MarkdownText.ToPlain(refusal.Message));
+            return CliErrors.RefusalExitCode;
+        }
     }
 }

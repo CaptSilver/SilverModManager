@@ -70,6 +70,8 @@ public static class LoadoutManagementVerbs
             .AddVerb(() => Revert)
             .AddVerb(() => EnableGroup)
             .AddVerb(() => DisableGroup)
+            .AddVerb(() => RemoveGroup)
+            .AddVerb(() => RenameLoadout)
             .AddLoadoutOrderVerbs()
             .AddLoadoutIniVerbs();
 
@@ -500,6 +502,29 @@ public static class LoadoutManagementVerbs
         [Option("l", "loadout", "Loadout the group is in")] Loadout.ReadOnly loadout,
         [Option("g", "group", "The group's name, or its id from 'loadout groups list --json' when two share a name")] string group,
         [Injected] ILoadoutManager loadoutManager) => SetGroupSwitch(renderer, loadout, group, enabled: false, loadoutManager);
+
+    [Verb("loadout group remove", "Removes a non-system mod group from a loadout")]
+    private static async Task<int> RemoveGroup([Injected] IRenderer renderer,
+        [Option("l", "loadout", "Loadout the group is in")] Loadout.ReadOnly loadout,
+        [Option("g", "group", "The group's name, or its id from 'loadout groups list --json' when two share a name")] string group,
+        [Injected] ILoadoutManager loadoutManager)
+    {
+        var removed = await LoadoutGroupRemoval.RemoveAsync(loadoutManager, loadout, group);
+        await renderer.TextLine($"Removed group '{removed.Name}' ({removed.Id}) from loadout '{loadout.Name}'.");
+        return 0;
+    }
+
+    [Verb("loadout rename", "Renames a loadout")]
+    private static async Task<int> RenameLoadout([Injected] IRenderer renderer,
+        [Option("l", "loadout", "Loadout to rename")] Loadout.ReadOnly loadout,
+        [Option("n", "name", "New name for the loadout")] string name,
+        [Injected] ILoadoutManager loadoutManager,
+        [Injected] CancellationToken token)
+    {
+        var renamed = await loadoutManager.RenameLoadout(loadout.LoadoutId, name, token);
+        await renderer.TextLine($"Renamed loadout ({renamed.LoadoutId}) to '{renamed.Name}'.");
+        return 0;
+    }
 
     private static async Task<int> SetGroupSwitch(IRenderer renderer, Loadout.ReadOnly loadout, string groupName, bool enabled, ILoadoutManager loadoutManager)
     {
