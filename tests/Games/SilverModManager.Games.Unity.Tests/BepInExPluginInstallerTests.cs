@@ -103,6 +103,34 @@ public class BepInExPluginInstallerTests(ITestOutputHelper outputHelper) : AUnit
         targets.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("SomeMod-1.0/QMods/SomeMod/SomeMod.dll")]
+    [InlineData("SomeMod-1.0/qmods/SomeMod/SomeMod.dll")]
+    [InlineData("Outer/Inner/QMods/SomeMod/SomeMod.dll")]
+    public async Task AWrappedQModManagerModIsNotSupportedBecauseNothingHereLoadsIt(string dllPath)
+    {
+        var archive = await AddFromPathsNamed("Someone-SomeMod-1.0.0.zip", dllPath);
+
+        var (result, targets) = await TryInstall(PluginInstaller, archive);
+
+        result.IsNotSupported(out var reason).Should().BeTrue();
+        reason.Should().Contain("QModManager");
+        targets.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AFileNamedQModsIsNotRejectedAsAQModManagerFolder()
+    {
+        var archive = await AddFromPathsNamed("Someone-SomeMod-1.0.0.zip", "SomeMod/QMods", "SomeMod/SomeMod.dll");
+
+        var (result, targets) = await TryInstall(PluginInstaller, archive);
+
+        result.IsSuccess.Should().BeTrue();
+        targets.Should().BeEquivalentTo(
+            OnGame("BepInEx/plugins/Someone-SomeMod/QMods"),
+            OnGame("BepInEx/plugins/Someone-SomeMod/SomeMod.dll"));
+    }
+
     [Fact]
     public async Task AnEmptyArchiveIsNotSupported()
     {

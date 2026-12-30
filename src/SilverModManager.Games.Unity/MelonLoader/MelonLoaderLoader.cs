@@ -8,11 +8,11 @@ namespace SilverModManager.Games.Unity.MelonLoader;
 
 /// <summary>
 /// The MelonLoader loader of a Unity game. The loader pack puts <c>version.dll</c> beside the executable, and mods are
-/// read from <c>Mods</c>. An IL2CPP game also needs the .NET 6 desktop runtime in its prefix, because MelonLoader runs
-/// its assembly generator on first launch.
+/// read from <c>Mods</c> and <c>Plugins</c>. An IL2CPP game also needs the .NET 6 desktop runtime in its prefix, because
+/// MelonLoader runs its assembly generator on first launch.
 /// </summary>
 public sealed class MelonLoaderLoader(UnityGameDefinition definition)
-    : AUnityModLoader(definition, MelonLoaderFiles.Proxy, MelonLoaderFiles.Mods)
+    : AUnityModLoader(definition, MelonLoaderFiles.Proxy, MelonLoaderFiles.Mods, MelonLoaderFiles.Plugins)
 {
     private static readonly GamePath ModsFolder = new(LocationId.Game, MelonLoaderFiles.Mods);
     private static readonly GamePath PluginsFolder = new(LocationId.Game, MelonLoaderFiles.Plugins);

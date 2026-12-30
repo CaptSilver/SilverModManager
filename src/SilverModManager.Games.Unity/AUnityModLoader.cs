@@ -11,7 +11,7 @@ namespace SilverModManager.Games.Unity;
 /// installed and what running the game with it needs. Package names come from the game's definition; a loader
 /// class knows one loader, never a game.
 /// </summary>
-public abstract class AUnityModLoader(UnityGameDefinition definition, string proxyFile, string modsFolder) : AProxyDllLoader(proxyFile, modsFolder)
+public abstract class AUnityModLoader(UnityGameDefinition definition, string proxyFile, params string[] modsFolders) : AProxyDllLoader(proxyFile, modsFolders)
 {
     public UnityGameDefinition Definition => definition;
 
@@ -31,7 +31,7 @@ public abstract class AUnityModLoader(UnityGameDefinition definition, string pro
                || LoaderAliases.Any(alias => package.Equals(alias, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>True when an enabled file of the loadout sits below the loader's mods folder.</summary>
+    /// <summary>True when an enabled file of the loadout sits below one of the loader's mod folders.</summary>
     public bool HasMods(Loadout.ReadOnly loadout) => FirstModGroup(loadout).HasValue;
 
     /// <summary>The enabled libraries of mods in the loadout, each with the group it was installed as.</summary>

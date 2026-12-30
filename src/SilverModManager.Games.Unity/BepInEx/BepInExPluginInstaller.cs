@@ -77,8 +77,16 @@ public sealed class BepInExPluginInstaller(IServiceProvider serviceProvider, Bep
     }
 
     private static bool IsInQModsFolder(RelativePath path)
-        => path.ToString().Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries) is [var top, _, ..]
-           && top.Equals("QMods", StringComparison.OrdinalIgnoreCase);
+    {
+        var parts = path.ToString().Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // Only folder segments can match; a file named QMods is not a QModManager folder.
+        for (var i = 0; i < parts.Length - 1; i++)
+        {
+            if (parts[i].Equals("QMods", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
 
     // A manifest that does not parse is treated as absent: the file name still gives the package a folder.
     private async ValueTask<BepInExPackageFolder.Manifest?> ReadManifest(NexusMods.Hashing.xxHash3.Hash hash, CancellationToken cancellationToken)

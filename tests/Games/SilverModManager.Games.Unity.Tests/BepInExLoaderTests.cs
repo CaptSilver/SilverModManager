@@ -90,6 +90,27 @@ public class BepInExLoaderTests(ITestOutputHelper outputHelper) : AUnityInstalle
     }
 
     [Theory]
+    [InlineData("BepInEx/patchers/Zehs-Patcher/Patcher.dll")]
+    [InlineData("BepInEx/monomod/Zehs-MonoMod/Mod.mm.dll")]
+    public async Task HasModsIsTrueForEnabledPatchersAndMonomodFiles(string relativePath)
+    {
+        var loadout = await CreateLoadout();
+
+        EntityId modGroup;
+        using (var tx = Connection.BeginTransaction())
+        {
+            var group = AddEmptyGroup(tx, loadout.LoadoutId, "mod");
+            AddFile(tx, loadout.LoadoutId, group, new GamePath(LocationId.Game, relativePath));
+            modGroup = (await tx.Commit())[group.Value];
+        }
+
+        Game.Loader.HasMods(Refresh(loadout)).Should().BeTrue();
+
+        await DisableItem(modGroup);
+        Game.Loader.HasMods(Refresh(loadout)).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData("Test-LoaderPack-6.0.0.zip", true)]
     [InlineData("other-loaderpack-1.0.0.zip", true)]
     [InlineData("Zehs-REPOLib-4.2.0.zip", false)]

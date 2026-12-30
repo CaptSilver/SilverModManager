@@ -10,15 +10,15 @@ namespace SilverModManager.Games.Generic.Loaders;
 
 /// <summary>
 /// A mod loader that gets into the game by being a DLL the game loads by name (winhttp.dll, dinput8.dll) placed next to
-/// the executable, and that then reads mods from one folder below the game folder. A game's loader says which two
-/// names those are; the rest (is it installed, which group holds the first mod, what Wine needs) is the same for all.
+/// the executable, and that then reads mods from one or more folders below the game folder. A game's loader names the
+/// proxy and those folders; the rest (is it installed, which group holds the first mod, what Wine needs) is the same for all.
 /// </summary>
 /// <remarks>
 /// A game implements <see cref="IWineDllOverrideRequirements"/> by forwarding to its loader.
 /// </remarks>
-public abstract class AProxyDllLoader(string proxyFile, string modsFolder) : IWineDllOverrideRequirements
+public abstract class AProxyDllLoader(string proxyFile, params string[] modsFolders) : IWineDllOverrideRequirements
 {
-    private readonly string _modsPrefix = $"{modsFolder}/";
+    private readonly string[] _modsPrefixes = modsFolders.Select(folder => $"{folder}/").ToArray();
 
     /// <summary>The proxy DLL, next to the game executable.</summary>
     public GamePath Proxy { get; } = new(LocationId.Game, proxyFile);
@@ -29,13 +29,15 @@ public abstract class AProxyDllLoader(string proxyFile, string modsFolder) : IWi
     /// <summary>True when the loadout has the proxy next to the game executable, enabled.</summary>
     public bool IsInstalled(Loadout.ReadOnly loadout) => EnabledFiles(loadout).Any(item => (GamePath)item.TargetPath == Proxy);
 
-    /// <summary>The group of the first enabled file below the mods folder, or none.</summary>
+    /// <summary>The group of the first enabled file below any of the loader's mod folders, or none.</summary>
     public Optional<LoadoutItemGroup.ReadOnly> FirstModGroup(Loadout.ReadOnly loadout)
     {
         foreach (var item in EnabledFiles(loadout))
         {
             var path = (GamePath)item.TargetPath;
-            if (path.LocationId != LocationId.Game || path.Path.ToString().StartsWith(_modsPrefix, StringComparison.OrdinalIgnoreCase) is false) continue;
+            if (path.LocationId != LocationId.Game) continue;
+            var relative = path.Path.ToString();
+            if (_modsPrefixes.Any(prefix => relative.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) is false) continue;
             var loadoutItem = item.AsLoadoutItem();
             if (loadoutItem.HasParent()) return loadoutItem.Parent;
         }

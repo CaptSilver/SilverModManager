@@ -37,6 +37,33 @@ public abstract class AUnityLoaderMissingEmitterTests<TTest>(ITestOutputHelper o
 
         var diagnostic = await GetSingleDiagnostic(loadout);
 
+        AssertReportedWithLoaderPackage(diagnostic, plugin);
+    }
+
+    [Fact]
+    public async Task APatcherWithoutThePackIsReportedWithTheLoaderPackage()
+    {
+        var loadout = await CreateLoadout();
+        var patcher = await AddFiles(loadout, "Zehs-Patcher", "BepInEx/patchers/Zehs-Patcher/Patcher.dll");
+
+        var diagnostic = await GetSingleDiagnostic(loadout);
+
+        AssertReportedWithLoaderPackage(diagnostic, patcher);
+    }
+
+    [Fact]
+    public async Task AMonomodWithoutThePackIsReportedWithTheLoaderPackage()
+    {
+        var loadout = await CreateLoadout();
+        var monomod = await AddFiles(loadout, "Zehs-MonoMod", "BepInEx/monomod/Zehs-MonoMod/Mod.mm.dll");
+
+        var diagnostic = await GetSingleDiagnostic(loadout);
+
+        AssertReportedWithLoaderPackage(diagnostic, monomod);
+    }
+
+    private void AssertReportedWithLoaderPackage(Diagnostic diagnostic, EntityId expectedGroup)
+    {
         diagnostic.Id.Should().Be(new DiagnosticId("SilverModManager.Games.Unity", number: 1));
         // The title is shown as written; only the summary and details are filled from the message data.
         diagnostic.Title.Should().NotContain("{");
@@ -45,7 +72,7 @@ public abstract class AUnityLoaderMissingEmitterTests<TTest>(ITestOutputHelper o
         details.Should().Contain("Thunderstore");
         details.Should().Contain("BepInEx");
         diagnostic.Should().BeOfType<Diagnostic<Diagnostics.LoaderMissingMessageData>>()
-            .Which.MessageData.Group.DataId.Value.Should().Be(plugin);
+            .Which.MessageData.Group.DataId.Value.Should().Be(expectedGroup);
     }
 
     [Fact]

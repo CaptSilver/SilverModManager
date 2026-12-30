@@ -8,6 +8,7 @@ using SilverModManager.Games.Generic.Diagnostics;
 using SilverModManager.Games.TestFramework;
 using SilverModManager.Games.Unity.MelonLoader;
 using SilverModManager.Games.Unity.Tests.Fixtures;
+using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk;
 using SilverModManager.Sdk.Games;
 using SilverModManager.StandardGameLocators.TestHelpers;
@@ -120,5 +121,26 @@ public class ScheduleILoaderMissingEmitterTests(ITestOutputHelper outputHelper)
         diagnostic.Id.Should().Be(new DiagnosticId("SilverModManager.Games.Unity", number: 1));
         var details = diagnostic.FormatDetails(ServiceProvider.GetRequiredService<IDiagnosticWriter>());
         details.Should().Contain("MelonLoader").And.Contain("`LavaGang-MelonLoader`");
+    }
+
+    [Fact]
+    public async Task AModUnderPluginsWithoutThePackIsReportedWithMelonLoader()
+    {
+        var loadout = await CreateLoadout();
+        EntityId plugin;
+        using (var tx = Connection.BeginTransaction())
+        {
+            var group = AddEmptyGroup(tx, loadout, "Someone-Plugin");
+            AddFile(tx, loadout, group, new GamePath(LocationId.Game, "Plugins/Foo.dll"));
+            plugin = (await tx.Commit())[group.Value];
+        }
+
+        var diagnostic = await GetSingleDiagnostic(loadout);
+
+        diagnostic.Id.Should().Be(new DiagnosticId("SilverModManager.Games.Unity", number: 1));
+        var details = diagnostic.FormatDetails(ServiceProvider.GetRequiredService<IDiagnosticWriter>());
+        details.Should().Contain("MelonLoader").And.Contain("`LavaGang-MelonLoader`");
+        diagnostic.Should().BeOfType<Diagnostic<Diagnostics.LoaderMissingMessageData>>()
+            .Which.MessageData.Group.DataId.Value.Should().Be(plugin);
     }
 }

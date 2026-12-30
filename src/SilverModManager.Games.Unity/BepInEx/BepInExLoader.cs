@@ -10,13 +10,20 @@ namespace SilverModManager.Games.Unity.BepInEx;
 /// running the game with it needs. Package names come from the game's definition; nothing here knows a game.
 /// </summary>
 /// <remarks>
-/// The doorstop proxy, its Wine override and the plugins folder come from <see cref="AProxyDllLoader"/>; a Unity game
+/// The doorstop proxy, its Wine override and the mod folders come from <see cref="AProxyDllLoader"/>; a Unity game
 /// implements <see cref="SilverModManager.Abstractions.Games.IWineDllOverrideRequirements"/> by forwarding to its loader.
 /// </remarks>
 public sealed class BepInExLoader(UnityGameDefinition definition)
-    : AUnityModLoader(definition, BepInExFiles.DoorstopProxy, $"{BepInExFiles.Root}/{BepInExFiles.Plugins}")
+    : AUnityModLoader(
+        definition,
+        BepInExFiles.DoorstopProxy,
+        $"{BepInExFiles.Root}/{BepInExFiles.Plugins}",
+        $"{BepInExFiles.Root}/{BepInExFiles.Patchers}",
+        $"{BepInExFiles.Root}/{BepInExFiles.Monomod}")
 {
     private static readonly GamePath PluginsFolder = new(LocationId.Game, $"{BepInExFiles.Root}/{BepInExFiles.Plugins}");
+    private static readonly GamePath PatchersFolder = new(LocationId.Game, $"{BepInExFiles.Root}/{BepInExFiles.Patchers}");
+    private static readonly GamePath MonomodFolder = new(LocationId.Game, $"{BepInExFiles.Root}/{BepInExFiles.Monomod}");
     private static readonly GamePath CoreFolder = new(LocationId.Game, $"{BepInExFiles.Root}/{BepInExFiles.Core}");
     private static readonly Extension Dll = new(".dll");
 
@@ -40,7 +47,10 @@ public sealed class BepInExLoader(UnityGameDefinition definition)
     }
 
     // The loader pack's own files (winhttp.dll, BepInEx/core) are not listed: they are not a mod the user picked.
-    public override bool HooksGameCode(GamePath path) => NativeCodePaths.IsLibraryBelow(path, PluginsFolder);
+    public override bool HooksGameCode(GamePath path)
+        => NativeCodePaths.IsLibraryBelow(path, PluginsFolder)
+           || NativeCodePaths.IsLibraryBelow(path, PatchersFolder)
+           || NativeCodePaths.IsLibraryBelow(path, MonomodFolder);
 
     public override bool IsLoaderRuntime(GamePath path) => NativeCodePaths.IsDirectlyIn(path, CoreFolder, Dll);
 }

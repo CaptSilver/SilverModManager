@@ -1,6 +1,7 @@
 using FluentAssertions;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Games.Unity.Tests.Fixtures;
+using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Loadouts;
 
@@ -56,6 +57,25 @@ public class MelonLoaderLoaderTests(ITestOutputHelper outputHelper) : AMelonLoad
         }
 
         Game.Loader.HasMods(Refresh(loadout)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task HasModsIsTrueForAnEnabledFileBelowPlugins()
+    {
+        var loadout = await CreateLoadout();
+
+        EntityId pluginGroup;
+        using (var tx = Connection.BeginTransaction())
+        {
+            var group = AddEmptyGroup(tx, loadout.LoadoutId, "plugin");
+            AddFile(tx, loadout.LoadoutId, group, new GamePath(LocationId.Game, "Plugins/Sub/B.dll"));
+            pluginGroup = (await tx.Commit())[group.Value];
+        }
+
+        Game.Loader.HasMods(Refresh(loadout)).Should().BeTrue();
+
+        await DisableItem(pluginGroup);
+        Game.Loader.HasMods(Refresh(loadout)).Should().BeFalse();
     }
 
     [Fact]
