@@ -22,6 +22,8 @@ namespace SilverModManager.SingleProcess;
 /// </summary>
 public sealed class CliServer : IHostedService, IDisposable
 {
+    private static readonly TimeSpan DefaultFirstReadTimeout = TimeSpan.FromSeconds(15);
+
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private CancellationToken Token => _cancellationTokenSource.Token;
 
@@ -30,13 +32,14 @@ public sealed class CliServer : IHostedService, IDisposable
     private Socket? _listener;
     private string? _token;
     private IRenderableDefinition[] _renderableDefinitions = [];
-    private readonly ConcurrentDictionary<Guid, Task> _runningClients = [];
+    private readonly ConcurrentDictionary<Guid, (Task Task, NetworkStream Stream)> _runningClients = [];
 
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<CliServer> _logger;
     private readonly CommandLineConfigurator _configurator;
     private readonly SyncFile _syncFile;
     private readonly AppBuild _build;
+    private readonly TimeSpan _firstReadTimeout;
 
     /// <summary>
     /// Constructor.
@@ -47,9 +50,11 @@ public sealed class CliServer : IHostedService, IDisposable
         ISettingsManager settingsManager,
         SyncFile syncFile,
         IServiceProvider serviceProvider,
-        AppBuild? build = null)
+        AppBuild? build = null,
+        TimeSpan? firstReadTimeout = null)
     {
         _build = build ?? AppBuild.Current;
+        _firstReadTimeout = firstReadTimeout ?? DefaultFirstReadTimeout;
         _serviceProvider = serviceProvider;
         _logger = logger;
         _configurator = configurator;
@@ -224,7 +229,8 @@ public sealed class CliServer : IHostedService, IDisposable
 
             var id = Guid.NewGuid();
             var task = Task.Run(() => HandleClientAsync(id, stream, serializer), CancellationToken.None);
-            _ = _runningClients.GetOrAdd(id, task);
+            _ = _runningClients.GetOrAdd(id, (task, stream));
+            if (task.IsCompleted) _runningClients.TryRemove(id, out _);
         }
     }
 
@@ -235,7 +241,9 @@ public sealed class CliServer : IHostedService, IDisposable
     {
         try
         {
-            var reply = await serializer.ReceiveAsync();
+            using var firstRead = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            firstRead.CancelAfter(_firstReadTimeout);
+            var reply = await serializer.ReceiveAsync(firstRead.Token);
             var renderer = ProxiedRenderer.Over(serializer);
 
             // Before anything runs: the token is the only thing that tells a process of this user from any other.
@@ -259,11 +267,11 @@ public sealed class CliServer : IHostedService, IDisposable
                     break;
             }
         }
-        catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException or MemoryPackSerializationException or ArgumentOutOfRangeException)
+        catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException or InvalidDataException or MemoryPackSerializationException or ArgumentOutOfRangeException or OperationCanceledException)
         {
             // A client that checks the greeting and walks away (a different build) never answers the question.
-            // A frame that is not a message (or names an impossible size) ends the connection and nothing runs.
-            _logger.LogInformation(e, "A client went away or sent something that is not a request");
+            // A frame that is not a message (or names an impossible size), or a peer that stays silent, ends the connection and nothing runs.
+            _logger.LogInformation(e, "A client went away, timed out, or sent something that is not a request");
         }
         finally
         {
@@ -324,16 +332,16 @@ public sealed class CliServer : IHostedService, IDisposable
         {
             try
             {
-                while (true)
+                while (!stop.IsCancellationRequested)
                 {
-                    if (await serializer.ReceiveAsync() is LaunchStop)
+                    if (await serializer.ReceiveAsync(stop.Token) is LaunchStop)
                     {
                         _logger.LogInformation("The client of a forwarded launch asked to stop it");
                         RequestStop();
                     }
                 }
             }
-            catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException or MemoryPackSerializationException)
+            catch (Exception e) when (e is EndOfStreamException or IOException or ObjectDisposedException or InvalidDataException or MemoryPackSerializationException or OperationCanceledException)
             {
                 _logger.LogInformation("The client of a forwarded launch is gone");
                 RequestStop();
@@ -392,16 +400,32 @@ public sealed class CliServer : IHostedService, IDisposable
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (!_started) return; 
+        if (!_started) return;
 
-        // Ditch this value and don't wait on it because it otherwise blocks the shutdown even when *no-one* is 
-        // waiting on the token
-        _ = _cancellationTokenSource.CancelAsync();
+        try
+        {
+            // Ditch this value and don't wait on it because it otherwise blocks the shutdown even when *no-one* is
+            // waiting on the token
+            _ = _cancellationTokenSource.CancelAsync();
 
-        CloseListener();
-        RemoveOwnFiles();
-        await Task.WhenAll(_runningClients.Values.ToArray());
-        _started = false;
+            CloseListener();
+            RemoveOwnFiles();
+
+            var running = _runningClients.Values.ToArray();
+            try
+            {
+                await Task.WhenAll(running.Select(r => r.Task)).WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                foreach (var (_, stream) in running) stream.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            _started = false;
+        }
     }
 
     /// <inheritdoc />

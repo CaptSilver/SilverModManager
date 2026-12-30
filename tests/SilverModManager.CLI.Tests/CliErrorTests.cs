@@ -232,6 +232,19 @@ public sealed class CliErrorTests : IAsyncLifetime
     }
 
     [Fact(Timeout = TimeoutMs)]
+    public async Task AClosedConnectionBeforeTheVerbEnded_ThroughTheTerminal_ExitsNonZero_AndSaysSo()
+    {
+        var client = await DropAfterSayingAsync("partial output");
+        var console = new TestConsole();
+
+        var exitCode = await client.ExecuteCommand(["anything"], console);
+
+        exitCode.Should().NotBe(0);
+        console.Output.Should().Contain("partial output")
+            .And.Contain("closed the connection before the command finished");
+    }
+
+    [Fact(Timeout = TimeoutMs)]
     public async Task AMainThatNeverAnswers_EndsWithCancellation_WhenTheTokenIsCancelled()
     {
         var client = await DropAfterSayingAsync(null);

@@ -79,6 +79,33 @@ public class SerializerTests(IServiceProvider provider)
         await receiver.Invoking(r => r.ReceiveAsync()).Should().ThrowAsync<EndOfStreamException>();
     }
 
+    [Theory(Timeout = TimeoutMs)]
+    [InlineData(0xFFFFFFFFu)]
+    [InlineData(0x7FFFFFF0u)]
+    [InlineData((uint)(Serializer.MaxFrameSize + 1))]
+    public async Task ReceiveAsync_RejectsOversizedFrameHeader_WithInvalidDataException(uint claimedSize)
+    {
+        var header = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(header, claimedSize);
+        using var stream = new MemoryStream(header);
+        var receiver = new Serializer(stream, []);
+
+        await receiver.Invoking(r => r.ReceiveAsync(TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<InvalidDataException>();
+    }
+
+    [Fact(Timeout = TimeoutMs)]
+    public async Task ReceiveAsync_HonorsCancellationToken()
+    {
+        var (near, far) = FullDuplexStream.CreatePair();
+        await using var _ = far;
+        var receiver = new Serializer(near, []);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await receiver.Invoking(r => r.ReceiveAsync(cts.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private sealed class WriteCountingStream : Stream
     {
         public int Writes { get; private set; }

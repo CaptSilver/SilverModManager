@@ -16,6 +16,9 @@ namespace SilverModManager.SingleProcess;
 /// </summary>
 public unsafe class MultiProcessSharedArray : ISharedArray
 {
+    private const int MaxCreateAttempts = 10;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(10);
+
     private readonly int _totalSize;
     private readonly Stream _stream;
     private readonly MemoryMappedFile _mmapFile;
@@ -32,30 +35,26 @@ public unsafe class MultiProcessSharedArray : ISharedArray
     {
         _totalSize = itemCount * sizeof(ulong);
 
-        while (true)
+        for (var attempt = 0; ; attempt++)
         {
-            try
+            // Make sure a previous process didn't exit without setting the file size
+            if (path.FileExists)
             {
-                // Make sure a previous process didn't exit without setting the file size
-                if (path.FileExists)
-                {
-                    var tmpStream =
-                        path.Open(FileMode.Open, FileAccess.ReadWrite);
-                    tmpStream.Position = _totalSize;
-                    tmpStream.Close();
-                }
-                else
-                {
-                    var tmpStream = path.Open(FileMode.CreateNew,
-                        FileAccess.ReadWrite);
-                    tmpStream.Position = _totalSize;
-                    tmpStream.Close();
-                }
+                using var tmpStream = path.Open(FileMode.Open, FileAccess.ReadWrite);
+                tmpStream.Position = _totalSize;
                 break;
             }
-            catch (IOException)
+
+            try
             {
-                continue;
+                using var tmpStream = path.Open(FileMode.CreateNew, FileAccess.ReadWrite);
+                tmpStream.Position = _totalSize;
+                break;
+            }
+            catch (IOException) when (attempt + 1 < MaxCreateAttempts && path.FileExists)
+            {
+                // Another process won the CreateNew race; retry and open the file it created.
+                Thread.Sleep(RetryDelay);
             }
         }
 

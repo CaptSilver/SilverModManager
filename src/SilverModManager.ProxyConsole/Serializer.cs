@@ -18,6 +18,11 @@ public class Serializer
 {
     private const int HeaderSize = sizeof(int);
 
+    /// <summary>
+    /// Maximum accepted frame body size in bytes. Any header claiming more is rejected before renting a buffer.
+    /// </summary>
+    public const int MaxFrameSize = 16 * 1024 * 1024;
+
     private static readonly object RegistrationLock = new();
 
     private readonly Stream _stream;
@@ -135,17 +140,19 @@ public class Serializer
     /// Receives the next message from the server.
     /// </summary>
     /// <returns></returns>
-    public async Task<IMessage?> ReceiveAsync()
+    public async Task<IMessage?> ReceiveAsync(CancellationToken cancellationToken = default)
     {
         // The header is read asynchronously too: a blocking read here holds the caller's thread until the peer
         // speaks, which for a forwarded launch is until the game ends.
         var header = new byte[HeaderSize];
-        await _stream.ReadExactlyAsync(header);
+        await _stream.ReadExactlyAsync(header, cancellationToken);
         var size = BinaryPrimitives.ReadUInt32LittleEndian(header);
+        if (size > MaxFrameSize)
+            throw new InvalidDataException($"Frame size {size} exceeds the maximum allowed {MaxFrameSize} bytes.");
 
         using var buffer = _memoryPool.Rent((int)size);
         var sized = buffer.Memory[..(int)size];
-        await _stream.ReadExactlyAsync(sized);
+        await _stream.ReadExactlyAsync(sized, cancellationToken);
         var deserialized = MemoryPackSerializer.Deserialize<IMessage>(sized.Span);
         return deserialized;
     }

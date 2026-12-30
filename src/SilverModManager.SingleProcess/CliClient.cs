@@ -29,21 +29,24 @@ public class CliClient(
 
     /// <summary>
     /// Starts the client process, connecting to the main process and running the console response loop. Returns the
-    /// exit code the verb finished with in the main process.
+    /// exit code the verb finished with in the main process, or <see cref="ConnectionLostExitCode"/> if the main
+    /// process closed the connection before the command finished.
     /// </summary>
     public async Task<int> ExecuteCommand(string[] args, IAnsiConsole? console = null)
     {
-        var result = await ExecuteCommandCoreAsync(args, new SpectreRenderer(console ?? AnsiConsole.Console), CancellationToken.None);
+        var target = console ?? AnsiConsole.Console;
+        var result = await ExecuteCommandCoreAsync(args, new SpectreRenderer(target), CancellationToken.None);
+        if (result.ExitCode is { } exitCode) return exitCode;
 
-        // A main that never reported a code (an older build, or one that went away) leaves the success it always was.
-        return result.ExitCode ?? 0;
+        target.WriteLine("SilverModManager closed the connection before the command finished.");
+        return ConnectionLostExitCode;
     }
 
     /// <summary>
     /// Runs a command in the main process, rendering its output to <paramref name="renderer"/>. Unlike the terminal
     /// overload, a connection that closes before the verb ends is reported as a result with no exit code rather than
-    /// as success, and <paramref name="token"/> abandons the wait (the command may still be running in the main
-    /// process).
+    /// printing an error and returning a failure exit code, and <paramref name="token"/> abandons the wait (the command
+    /// may still be running in the main process).
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="token"/> was cancelled before the command ended.</exception>
     public Task<CommandResult> ExecuteCommand(string[] args, IRenderer renderer, CancellationToken token) =>
@@ -222,12 +225,12 @@ public class CliClient(
             // Before the main process accepted, nothing ran: it may simply be a build that does not know the request.
             // After, the game may still be running with nobody to stop it.
             return accepted
-                ? new ForwardedLaunchOutcome.Exited(LaunchFailureExitCode, "SilverModManager closed the connection before the game ended; the game may still be running.")
+                ? new ForwardedLaunchOutcome.Exited(ConnectionLostExitCode, "SilverModManager closed the connection before the game ended; the game may still be running.")
                 : new ForwardedLaunchOutcome.Unavailable("the running SilverModManager closed the connection without answering; it is probably an older build that cannot take a launch");
         }
     }
 
-    private const int LaunchFailureExitCode = 125;
+    private const int ConnectionLostExitCode = 125;
 
     private const string MainProcessSilentMessage = "The running SilverModManager did not say which version it is. It may be busy. Try again in a moment.";
 
