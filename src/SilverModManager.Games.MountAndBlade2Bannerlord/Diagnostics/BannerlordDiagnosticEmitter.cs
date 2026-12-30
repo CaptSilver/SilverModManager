@@ -42,8 +42,7 @@ internal partial class BannerlordDiagnosticEmitter : ILoadoutDiagnosticEmitter
     public async IAsyncEnumerable<Diagnostic> Diagnose(Loadout.ReadOnly loadout, CancellationToken cancellationToken)
     {
         var modulesAndMods = await Helpers.GetAllManifestsAsync(_logger, loadout, _manifestPipeline, cancellationToken).ToArrayAsync(cancellationToken);
-        var modulesOnly = modulesAndMods.Select(x => x.Item2).ToArray();
-        var isEnabledDict = new Dictionary<ModuleInfoExtended, bool>(modulesOnly.Length);
+        var isEnabledDict = new Dictionary<ModuleInfoExtended, bool>(modulesAndMods.Length);
 
         // Populate the dict declaring if item is enabled.
         foreach (var module in modulesAndMods)
@@ -55,29 +54,24 @@ internal partial class BannerlordDiagnosticEmitter : ILoadoutDiagnosticEmitter
             //              used for the archive. Since in theory the item can be disabled at any level
             //              in the tree, we need to check if the parent is disabled.
             var isEnabled = loadoutItem.IsEnabled();
-            isEnabledDict[module.Item2] = isEnabled;
+            isEnabledDict[module.Item2] = isEnabledDict.GetValueOrDefault(module.Item2) || isEnabled;
         }
         
         // TODO: HACK. Pretend base game modules are installed before we can properly ingest them.
         foreach (var module in Hack.GetDummyBaseGameModules())
             isEnabledDict[module] = true;
-        modulesOnly = modulesOnly.Concat(Hack.GetDummyBaseGameModules()).ToArray();
+        var enabledModules = isEnabledDict.Where(kv => kv.Value).Select(kv => kv.Key).ToArray();
         // TODO: HACK. Pretend base game modules are installed before we can properly ingest them.
 
         // Emit diagnostics
         var isBlseInstalled = loadout.IsBLSEInstalled();
-        if (isBlseInstalled && !IsHarmonyAvailable(modulesOnly, isEnabledDict))
+        if (isBlseInstalled && !IsHarmonyAvailable(enabledModules))
             yield return Diagnostics.CreateMissingHarmony(HarmonyLink);
 
-        foreach (var moduleAndMod in isEnabledDict)
+        foreach (var moduleInfo in enabledModules)
         {
-            var moduleInfo = moduleAndMod.Key;
-            if (!moduleAndMod.Value)
-                continue;
-
-            // Note(sewer): All modules are valid by definition
-            //              All modules are selected by definition.
-            foreach (var diagnostic in ModuleUtilities.ValidateModuleEx(modulesOnly, moduleInfo, module => isEnabledDict.ContainsKey(module), _ => true, false).Select(x => CreateDiagnostic(x, isBlseInstalled)))
+            // Note(sewer): All modules are valid by definition.
+            foreach (var diagnostic in ModuleUtilities.ValidateModuleEx(enabledModules, moduleInfo, m => isEnabledDict.GetValueOrDefault(m), _ => true, false).Select(x => CreateDiagnostic(x, isBlseInstalled)))
             {
                 if (diagnostic != null)
                     yield return diagnostic;
@@ -244,9 +238,6 @@ internal partial class BannerlordDiagnosticEmitter : ILoadoutDiagnosticEmitter
         return null;
     }
 
-    private bool IsHarmonyAvailable(ModuleInfoExtended[] modulesOnly, Dictionary<ModuleInfoExtended, bool> isEnabledDict)
-    {
-        var harmonyModule = modulesOnly.FirstOrDefault(x => x.Id == "Bannerlord.Harmony");
-        return harmonyModule != default(ModuleInfoExtended?) && isEnabledDict[harmonyModule];
-    }
+    private static bool IsHarmonyAvailable(ModuleInfoExtended[] enabledModules) =>
+        enabledModules.Any(x => x.Id == "Bannerlord.Harmony");
 }

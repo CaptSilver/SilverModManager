@@ -1,15 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
-
-using SilverModManager.Abstractions.Loadouts;
-using SilverModManager.Abstractions.Loadouts.Synchronizers;
-using SilverModManager.Sdk.Settings;
-using SilverModManager.Games.MountAndBlade2Bannerlord.Models;
-using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
-using SilverModManager.Sdk;
+using SilverModManager.Abstractions.Loadouts.Synchronizers;
 using SilverModManager.Sdk.Games;
-using SilverModManager.Sdk.Loadouts;
-using static SilverModManager.Games.MountAndBlade2Bannerlord.BannerlordConstants;
+using SilverModManager.Sdk.Settings;
 
 namespace SilverModManager.Games.MountAndBlade2Bannerlord;
 
@@ -26,7 +19,7 @@ public class BannerlordLoadoutSynchronizer : ALoadoutSynchronizer
     private static GamePath ModuleSandbox => new(LocationId.Game, "Modules/SandBox");
     private static GamePath ModuleStoryMode => new(LocationId.Game, "Modules/StoryMode");
     private static GamePath ModuleBirthAndAgingOptions => new(LocationId.Game, "Modules/BirthAndDeath");
-    private static GamePath ModuleMultiplayer => new(LocationId.Game, "Modules/BirthAndDeath");
+    private static GamePath ModuleMultiplayer => new(LocationId.Game, "Modules/Multiplayer");
 
     // Base game folders that are never modified
     private static GamePath BaseGameXmlSchemas => new(LocationId.Game, "XmlSchemas");
@@ -118,65 +111,5 @@ public class BannerlordLoadoutSynchronizer : ALoadoutSynchronizer
         }
 
         return false;
-    }
-
-    // The apis for this are removed for now. Post-beta we will update the structure of the app to support updating config files
-    // in read-only collections as overlay mods.
-    /*
-    protected override ValueTask MoveNewFilesToMods(Loadout.ReadOnly loadout, IEnumerable<AddedEntry> newFiles, ITransaction tx)
-    {
-        var modDirectoryNameToModel = new Dictionary<RelativePath, BannerlordModuleLoadoutItem.ReadOnly>();
-
-        foreach (var newFile in newFiles)
-        {
-            if (!IsModFile(newFile.LoadoutItemWithTargetPath.TargetPath, out var modDirectoryName))
-            {
-                continue;
-            }
-
-            if (!modDirectoryNameToModel.TryGetValue(modDirectoryName, out var mod))
-            {
-                if (!TryGetMod(modDirectoryName, loadout, loadout.Db, out mod))
-                {
-                    continue;
-                }
-
-                modDirectoryNameToModel[modDirectoryName] = mod;
-            }
-
-            newFile.LoadoutItem.ParentId = mod.Id;
-        }
-        return ValueTask.CompletedTask;
-    }
-    */
-
-    private static bool TryGetMod(RelativePath modDirectoryName, Loadout.ReadOnly loadout, IDb db, out BannerlordModuleLoadoutItem.ReadOnly mod)
-    {
-        var manifestFilePath = new GamePath(LocationId.Game, ModsFolder.Join(modDirectoryName).Join(SubModuleFile));
-
-        if (!LoadoutItemWithTargetPath.FindByTargetPath(db, manifestFilePath.ToGamePathParentTuple(loadout))
-                .TryGetFirst(x => x.AsLoadoutItem().LoadoutId == loadout && x.Contains(ModuleInfoFileLoadoutFile.ModuleInfoFile), out var file))
-        {
-            mod = default(BannerlordModuleLoadoutItem.ReadOnly);
-            return false;
-        }
-
-        mod = BannerlordModuleLoadoutItem.Load(db, file.AsLoadoutItem().Parent);
-        return true;
-    }
-
-    private static bool IsModFile(GamePath gamePath, out RelativePath submoduleDirectoryName)
-    {
-        submoduleDirectoryName = RelativePath.Empty;
-        if (gamePath.LocationId != LocationId.Game) return false;
-        var path = gamePath.Path;
-
-        if (!path.StartsWith(ModsFolder)) return false;
-        path = path.DropFirst(numDirectories: 1);
-
-        submoduleDirectoryName = path.TopParent;
-        if (submoduleDirectoryName.Equals(RelativePath.Empty)) return false;
-
-        return true;
     }
 }
