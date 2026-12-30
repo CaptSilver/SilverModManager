@@ -176,7 +176,10 @@ internal static class TestArchives
     public record Ba2Entry(string Name, byte[] Data, bool Compressed);
 
     /// <param name="Chunks">Each chunk's decompressed bytes and whether it is stored compressed.</param>
-    public record Ba2Texture(string Name, ushort Width, ushort Height, byte Mips, byte Format, params (byte[] Data, bool Compressed)[] Chunks);
+    public record Ba2Texture(string Name, ushort Width, ushort Height, byte Mips, byte Format, params (byte[] Data, bool Compressed)[] Chunks)
+    {
+        public bool IsCubeMap { get; init; }
+    }
 
     /// <summary>
     /// Writes a BA2 from the layout described on the UESP wiki (https://en.uesp.net/wiki/Fallout4_Mod:Archive_File_Format
@@ -251,7 +254,7 @@ internal static class TestArchives
                 w.Write(texture.Width);
                 w.Write(texture.Mips);
                 w.Write(texture.Format);
-                w.Write((byte)0); // not a cube map
+                w.Write((byte)(texture.IsCubeMap ? 1 : 0));
                 w.Write((byte)8); // tile mode
                 for (var c = 0; c < texture.Chunks.Length; c++)
                 {

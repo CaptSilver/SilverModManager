@@ -836,4 +836,51 @@ public class DdsRecompressorTests(ITestOutputHelper output)
         Assert.InRange(top[2 * 4 + 2].r, 217, 223);
         Assert.InRange(top[2 * 4 + 2].g, 37, 43);
     }
+
+    [Fact]
+    public async Task Recompress_Ba2ExtractedLegacyCubeMapWithoutCaps2_PreservesAllSixDistinctFaces()
+    {
+        ColorRgba32[] faceColours =
+        [
+            new(240, 20, 20, 255),
+            new(20, 240, 20, 255),
+            new(20, 20, 240, 255),
+            new(240, 240, 20, 255),
+            new(20, 240, 240, 255),
+            new(240, 20, 240, 255),
+        ];
+
+        // 16x16 BC1 with 2 mips per face, written with dwCaps2 == 0 as BA2 extraction emits for legacy formats.
+        var encoder = new BCnEncoder.Encoder.BcEncoder(CompressionFormat.Bc1)
+        {
+            OutputOptions = { GenerateMipMaps = true, MaxMipMapLevel = 2, Quality = BCnEncoder.Encoder.CompressionQuality.Fast },
+        };
+        var payload = new MemoryStream();
+        foreach (var colour in faceColours)
+        {
+            var pixels = new ColorRgba32[16 * 16];
+            Array.Fill(pixels, colour);
+            var levels = encoder.EncodeToRawBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(pixels.AsSpan()), 16, 16, BCnEncoder.Encoder.PixelFormat.Rgba32);
+            foreach (var level in levels) payload.Write(level);
+        }
+
+        var source = new MemoryStream();
+        TestTextures.WriteLegacy(source, TestTextures.LegacyLayout.Dxt1, 16, 16, payload.ToArray(), mipLevels: 2, cubeMap: false);
+        var sourceBytes = source.ToArray();
+        Assert.Equal(0u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sourceBytes.AsSpan(112)));
+
+        var result = await Recompress(sourceBytes, new DdsTarget(8, 8, 1, DxgiFormat.R8G8B8A8_UNORM));
+
+        var header = DdsHeader.Read(result);
+        Assert.Equal(6, header.FaceCount);
+        Assert.Equal(0xFE00u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(112)));
+        for (var face = 0; face < 6; face++)
+        {
+            var faceBytes = result.AsSpan((int)header.TopLevelOffset(face), (int)header.LevelSize(0));
+            var decoded = header.Reader!.Unpack(faceBytes, 8, 8);
+            var (r, g, b) = Mean(decoded);
+            Assert.True(Math.Abs(r - faceColours[face].r) < 12.0 && Math.Abs(g - faceColours[face].g) < 12.0 && Math.Abs(b - faceColours[face].b) < 12.0,
+                $"face {face}: got ({r:F1},{g:F1},{b:F1}), expected ({faceColours[face].r},{faceColours[face].g},{faceColours[face].b})");
+        }
+    }
 }

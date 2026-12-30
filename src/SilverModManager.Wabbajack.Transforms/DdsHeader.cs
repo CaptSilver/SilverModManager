@@ -77,17 +77,17 @@ internal sealed class DdsHeader
     /// <summary>Bytes in one row of blocks (or pixels) of mip <paramref name="level"/>; DirectXTex <c>ComputePitch</c>.</summary>
     public long RowPitch(int level)
     {
-        var width = Math.Max(1, Width >> level);
+        var width = level >= 31 ? 1 : Math.Max(1, Width >> level);
         return Reader is { } reader
             ? ((long)width * reader.BitsPerPixel + 7) / 8
-            : (long)Math.Max(1, (width + 3) / 4) * BlockBytes(Format);
+            : Math.Max(1L, ((long)width + 3) / 4) * BlockBytes(Format);
     }
 
     /// <summary>Bytes of mip <paramref name="level"/> of one face.</summary>
     public long LevelSize(int level)
     {
-        var height = Math.Max(1, Height >> level);
-        return RowPitch(level) * (IsBlockCompressed ? Math.Max(1, (height + 3) / 4) : height);
+        var height = level >= 31 ? 1 : Math.Max(1, Height >> level);
+        return RowPitch(level) * (IsBlockCompressed ? Math.Max(1L, ((long)height + 3) / 4) : height);
     }
 
     /// <summary>Bytes of every mip of one face; faces follow each other in the file at this stride.</summary>
@@ -184,7 +184,17 @@ internal sealed class DdsHeader
         var header = new DdsHeader((int)width, (int)height, (int)Math.Max(1, mipCount), faces, known, srgb, reader,
             alphaPixels: !hasDx10 && known == DxgiFormat.BC1_UNORM && (pixelFlags & PixelAlphaPixels) != 0, dataOffset);
 
-        var lastFaceEnd = header.TopLevelOffset(faces - 1) + header.LevelSize(0);
+        // BA2-extracted legacy cube maps keep dwCaps2 zero to preserve Wabbajack extraction hashes while still
+        // holding all six faces back to back. Detect that layout from its exact six-face payload length.
+        if (faces == 1 && !hasDx10 && !isPaletted && caps2 == 0 && width == height)
+        {
+            var pixelBytes = (long)dds.Length - dataOffset;
+            var faceSize = header.FaceSize;
+            if (faceSize > 0 && pixelBytes > 0 && pixelBytes % 6 == 0 && pixelBytes / 6 == faceSize)
+                header = new DdsHeader(header.Width, header.Height, header.MipLevels, faceCount: 6, header.Format, header.IsSrgb, header.Reader, header.AlphaPixels, header.DataOffset);
+        }
+
+        var lastFaceEnd = header.TopLevelOffset(header.FaceCount - 1) + header.LevelSize(0);
         if (dds.Length < lastFaceEnd) throw new InvalidDataException("A DDS file ends before its pixel data does");
         return header;
     }

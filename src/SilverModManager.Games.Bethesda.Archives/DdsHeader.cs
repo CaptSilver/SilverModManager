@@ -121,7 +121,7 @@ internal static class DdsHeader
     /// reason when the bytes are not a DDS this reader understands: a 3D texture, an array, a cube map missing faces,
     /// a pixel format with no DXGI equivalent, or a size a BA2 record cannot hold.
     /// </summary>
-    public static bool TryDescribe(ReadOnlySpan<byte> dds, out Description description, out string problem)
+    public static bool TryDescribe(ReadOnlySpan<byte> dds, long totalLength, out Description description, out string problem)
     {
         description = default;
         if (dds.Length < LegacyHeaderLength || !dds[..4].SequenceEqual("DDS "u8)
@@ -152,7 +152,8 @@ internal static class DdsHeader
         uint format;
         bool cube;
         int dataOffset;
-        if (pixelFormat.Flags == PfFourCc && pixelFormat.FourCc == FourCc("DX10"))
+        var isDx10 = pixelFormat.Flags == PfFourCc && pixelFormat.FourCc == FourCc("DX10");
+        if (isDx10)
         {
             if (dds.Length < Dx10HeaderLength)
             {
@@ -195,9 +196,36 @@ internal static class DdsHeader
             return false;
         }
 
+        // Legacy DDS headers built from a BA2 leave dwCaps2 zero to preserve Wabbajack extraction hashes,
+        // so detect an unmarked legacy cube map from its exact six-face payload length.
+        if (!isDx10 && !cube && caps2 == 0 && width == height)
+            cube = HasSixFacePayload(format, width, height, mips, totalLength - dataOffset);
+
         description = new Description((int)width, (int)height, (int)mips, format, cube, dataOffset);
         problem = "";
         return true;
+    }
+
+    private static bool HasSixFacePayload(uint format, uint width, uint height, uint mipLevels, long pixelBytes)
+    {
+        if (pixelBytes <= 0 || pixelBytes % 6 != 0) return false;
+        var faceBytes = FaceSize(format, width, height, mipLevels);
+        return faceBytes > 0 && (ulong)(pixelBytes / 6) == faceBytes;
+    }
+
+    private static ulong FaceSize(uint format, uint width, uint height, uint mipLevels)
+    {
+        ulong total = 0;
+        var w = width;
+        var h = height;
+        for (uint level = 0; level < mipLevels; level++)
+        {
+            total += Pitch(format, w, h).SlicePitch;
+            w = Math.Max(1u, w >> 1);
+            h = Math.Max(1u, h >> 1);
+        }
+
+        return total;
     }
 
     private static uint At(ReadOnlySpan<byte> dds, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(dds[offset..]);

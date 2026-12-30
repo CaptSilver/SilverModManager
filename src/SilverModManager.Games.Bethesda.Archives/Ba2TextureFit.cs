@@ -38,7 +38,7 @@ public sealed class Ba2TextureFit : IAsyncDisposable
 
         var head = new byte[(int)Math.Min(148, data.Length)];
         await data.ReadExactlyAsync(head, cancellationToken);
-        if (!DdsHeader.TryDescribe(head, out var described, out var problem))
+        if (!DdsHeader.TryDescribe(head, data.Length, out var described, out var problem))
             throw new BethesdaArchiveException($"{recorded.Path} cannot be stored as a BA2 texture: {problem}");
 
         var builtHeader = DdsHeader.Build(described.Width, described.Height, described.MipLevels, described.DxgiFormat, described.IsCubeMap);
@@ -68,8 +68,18 @@ public sealed class Ba2TextureFit : IAsyncDisposable
             IsCubeMap = (byte)(described.IsCubeMap ? 1 : 0),
         };
         data.Position = described.DataOffset;
-        var difference = $"the archive records {recorded.Width}x{recorded.Height} with {recorded.NumMips} mip(s) in DXGI format {recorded.PixelFormat}, " +
-            $"the texture is {described.Width}x{described.Height} with {described.MipLevels} mip(s) in DXGI format {described.DxgiFormat}";
+        var difference = FormatDifference(recorded, described, builtHeader.Length);
         return new Ba2TextureFit(state, new PrefixedStream(builtHeader, data), difference);
+    }
+
+    private static string FormatDifference(Ba2Dx10FileState recorded, DdsHeader.Description described, int builtHeaderLength)
+    {
+        var recordedKind = recorded.IsCubeMap == 1 ? "cube map" : "2D";
+        var describedKind = described.IsCubeMap ? "cube map" : "2D";
+        var describedDetail = builtHeaderLength == described.DataOffset
+            ? describedKind
+            : $"{describedKind}, {described.DataOffset}-byte header instead of {builtHeaderLength}-byte";
+        return $"the archive records {recorded.Width}x{recorded.Height} with {recorded.NumMips} mip(s) in DXGI format {recorded.PixelFormat} ({recordedKind}), " +
+            $"the texture is {described.Width}x{described.Height} with {described.MipLevels} mip(s) in DXGI format {described.DxgiFormat} ({describedDetail})";
     }
 }

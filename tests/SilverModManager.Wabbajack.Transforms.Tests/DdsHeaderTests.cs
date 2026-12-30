@@ -330,4 +330,38 @@ public class DdsHeaderTests
     [Fact]
     public void APaletteCutShortIsNotAHeader()
         => Assert.Throws<InvalidDataException>(() => DdsHeader.Read(Legacy(new LegacyLayout(0x20, "", 8, 0, 0, 0, 0), 2, 2, new byte[100])));
+
+    [Theory]
+    [InlineData("DXT1", 16, 2, 160)]
+    [InlineData("DXT5", 8, 2, 80)]
+    [InlineData("A8B8G8R8", 8, 2, 320)]
+    [InlineData("DXT1", 8, 1, 32)]
+    public void ALegacyCubeMapWithoutCaps2FlagsIsRecognisedByItsSixFacePayloadSize(string layoutName, int size, int mips, int faceBytes)
+    {
+        var layout = layoutName == "A8B8G8R8" ? LegacyLayout.A8B8G8R8 : LayoutOf(layoutName);
+        var bytes = Legacy(layout, size, size, new byte[6 * faceBytes], mips: mips, cube: false);
+
+        var header = DdsHeader.Read(bytes);
+
+        Assert.Equal(6, header.FaceCount);
+        Assert.Equal(faceBytes, header.FaceSize);
+        Assert.Equal(128 + 5 * faceBytes, header.TopLevelOffset(5));
+    }
+
+    [Fact]
+    public void ANonSquareLegacyTextureWithSixTimesPayloadStaysSingleFace()
+    {
+        // 16x8 DXT1 is 64 bytes per face; a non-square texture is not a cube map.
+        var header = DdsHeader.Read(Legacy(LegacyLayout.Dxt1, 16, 8, new byte[6 * 64], mips: 1, cube: false));
+
+        Assert.Equal(1, header.FaceCount);
+    }
+
+    [Fact]
+    public void ADx10TextureWithoutTheCubeMapFlagStaysSingleFaceEvenWithSixTimesPayload()
+    {
+        var header = DdsHeader.Read(Dx10(DxgiFormat.BC7_UNORM, 8, 8, new byte[6 * 64], mips: 1, cube: false));
+
+        Assert.Equal(1, header.FaceCount);
+    }
 }
