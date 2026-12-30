@@ -216,23 +216,37 @@ public class AddGitHubReleaseAssetJob : IJobDefinitionWithStart<AddGitHubRelease
     private async ValueTask<Release> FetchRelease(CancellationToken cancellationToken)
     {
         Release? release;
-        // A name can pass to another owner after a rename or a delete, so a repository whose id is already known is
-        // fetched by that id: the download comes from the repository the update check looked at.
-        if ((Repository.Id ?? KnownRepositoryId) is { } id)
+        try
         {
-            release = Tag is null
-                ? await Api.FetchLatestReleaseById(checked((long)id), cancellationToken)
-                : await Api.FetchReleaseByTagById(checked((long)id), Tag, cancellationToken);
+            // A name can pass to another owner after a rename or a delete, so a repository whose id is already known is
+            // fetched by that id: the download comes from the repository the update check looked at.
+            if ((Repository.Id ?? KnownRepositoryId) is { } id)
+            {
+                release = Tag is null
+                    ? await Api.FetchLatestReleaseById(checked((long)id), cancellationToken)
+                    : await Api.FetchReleaseByTagById(checked((long)id), Tag, cancellationToken);
+            }
+            else if (Repository is { Organization: { } organization, Repository: { } repository })
+            {
+                release = Tag is null
+                    ? await Api.FetchMarkedLatestRelease(organization, repository, cancellationToken)
+                    : await Api.FetchReleaseByTag(organization, repository, Tag, cancellationToken);
+            }
+            else
+            {
+                throw new InvalidOperationException($"The repository is neither an id nor a name: {Repository}.");
+            }
         }
-        else if (Repository is { Organization: { } organization, Repository: { } repository })
+        catch (HttpRequestException e)
         {
-            release = Tag is null
-                ? await Api.FetchMarkedLatestRelease(organization, repository, cancellationToken)
-                : await Api.FetchReleaseByTag(organization, repository, Tag, cancellationToken);
+            var reason = e.StatusCode is { } code
+                ? $"GitHub answered {(int)code} {code} while looking up {MarkdownText.Code(Repository)}."
+                : $"Could not reach GitHub while looking up {MarkdownText.Code(Repository)}.";
+            throw new GitHubUnavailableException(reason, e);
         }
-        else
+        catch (TaskCanceledException e) when (e.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"The repository is neither an id nor a name: {Repository}.");
+            throw new GitHubUnavailableException($"GitHub timed out while looking up {MarkdownText.Code(Repository)}.", e);
         }
 
         return release ?? throw new ReleaseAssetIntegrityException($"No release {MarkdownText.Code(Tag ?? "(latest)")} found for {MarkdownText.Code(Repository)}.");

@@ -183,6 +183,23 @@ public class UpdateCheckerTests
         release.Should().BeNull("the check runs unasked at startup, so a refusal must not open an error dialog");
     }
 
+    [Fact]
+    public async Task Test_FetchUpdateRelease_HttpErrorOrTimeoutMeansNoUpdateRatherThanAFailure()
+    {
+        var gitHubApi = Substitute.For<IGitHubApi>();
+        gitHubApi
+            .FetchLatestRelease(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IComparer<Release>?>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<Release?>>(
+                _ => throw new HttpRequestException("unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable),
+                _ => throw new TaskCanceledException("timeout", new TimeoutException())
+            );
+        var services = new ServiceCollection().AddSingleton(gitHubApi).AddLogging().BuildServiceProvider();
+        var checker = new UpdateChecker(services);
+
+        (await checker.FetchUpdateRelease(new Version(1, 0, 0), TestContext.Current.CancellationToken)).Should().BeNull();
+        (await checker.FetchUpdateRelease(new Version(1, 0, 0), TestContext.Current.CancellationToken)).Should().BeNull();
+    }
+
     public static TheoryData<string, InstallationMethod> TestData_Matches()
     {
         return new TheoryData<string, InstallationMethod>

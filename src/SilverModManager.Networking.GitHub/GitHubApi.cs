@@ -1,7 +1,9 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
+using SilverModManager.Abstractions.HttpDownloads;
 using SilverModManager.Abstractions.Secrets;
 using SilverModManager.Networking.GitHub.DTOs;
 
@@ -95,6 +97,7 @@ internal class GitHubApi : IGitHubApi
     private async Task<(HttpResponseMessage Response, bool Authenticated)> SendOnceAsync(Uri uri, bool authenticate, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Options.Set(HttpRequestFlags.NoRetryOnTooManyRequests, true);
         request.Headers.Add(HeaderApiVersion, ApiVersion);
         if (authenticate) await AuthenticateAsync(request, cancellationToken).ConfigureAwait(false);
         var authenticated = request.Headers.Authorization is not null;
@@ -150,11 +153,12 @@ internal class GitHubApi : IGitHubApi
     public async ValueTask<bool> ValidateToken(string token, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri($"{BaseUrl}/user"));
+        request.Options.Set(HttpRequestFlags.NoRetryOnTooManyRequests, true);
         request.Headers.Add(HeaderApiVersion, ApiVersion);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized) return false;
+        if (response.StatusCode == HttpStatusCode.Unauthorized) return false;
         response.EnsureSuccessStatusCode();
         return true;
     }
@@ -164,39 +168,23 @@ internal class GitHubApi : IGitHubApi
         var uri = new Uri($"{BaseUrl}/repos/{organization}/{repository}/releases");
         _logger.LogDebug("Fetching releases from {Uri}", uri);
 
-        try
+        using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
         {
-            using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("GitHub Api returned with status code `{Code}`", response.StatusCode);
-                return null;
-            }
-
-            var releases = await response.Content.ReadFromJsonAsync<Release[]>(cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (releases is null)
-            {
-                _logger.LogWarning("Failed to deserialize releases from GitHub for `{Organization}/{Repository}`", organization, repository);
-                return null;
-            }
-
-            _logger.LogDebug("Fetched `{Count}` release(s) from GitHub for `{Organization}/{Repository}`", releases.Length, organization, repository);
-            return releases;
-        }
-        catch (OperationCanceledException)
-        {
-            // ignore
-        }
-        catch (GitHubRateLimitedException)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            _logger.LogWarning(e, "Exception fetching releases from GitHub for `{Organization}/{Repository}`", organization, repository);
+            _logger.LogWarning("GitHub Api returned with status code `{Code}`", response.StatusCode);
+            response.EnsureSuccessStatusCode();
         }
 
-        return null;
+        var releases = await response.Content.ReadFromJsonAsync<Release[]>(cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (releases is null)
+        {
+            _logger.LogWarning("Failed to deserialize releases from GitHub for `{Organization}/{Repository}`", organization, repository);
+            return null;
+        }
+
+        _logger.LogDebug("Fetched `{Count}` release(s) from GitHub for `{Organization}/{Repository}`", releases.Length, organization, repository);
+        return releases;
     }
 
     public async ValueTask<Release?> FetchLatestRelease(string organization, string repository, IComparer<Release>? comparer = null, CancellationToken cancellationToken = default)
@@ -204,7 +192,7 @@ internal class GitHubApi : IGitHubApi
         comparer ??= ReleaseTagComparer.Instance;
 
         var releases = await FetchReleases(organization, repository, cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (releases is null) return null;
+        if (releases is null || releases.Length == 0) return null;
 
         if (releases.Length > 1) Array.Sort(releases, comparer);
         var latest = releases[^1];
@@ -237,33 +225,17 @@ internal class GitHubApi : IGitHubApi
     {
         _logger.LogDebug("Fetching release from {Uri}", uri);
 
-        try
+        using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
         {
-            using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("GitHub Api returned with status code `{Code}` for `{Uri}`", response.StatusCode, uri);
-                return null;
-            }
-
-            var release = await response.Content.ReadFromJsonAsync<Release>(cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (release is null) _logger.LogWarning("Failed to deserialize release from `{Uri}`", uri);
-            return release;
-        }
-        catch (OperationCanceledException)
-        {
-            // ignore
-        }
-        catch (GitHubRateLimitedException)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            _logger.LogWarning(e, "Exception fetching release from `{Uri}`", uri);
+            _logger.LogWarning("GitHub Api returned with status code `{Code}` for `{Uri}`", response.StatusCode, uri);
+            response.EnsureSuccessStatusCode();
         }
 
-        return null;
+        var release = await response.Content.ReadFromJsonAsync<Release>(cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (release is null) _logger.LogWarning("Failed to deserialize release from `{Uri}`", uri);
+        return release;
     }
 
     public async ValueTask<ulong?> FetchRepositoryId(string organization, string repository, CancellationToken cancellationToken = default)
@@ -271,31 +243,15 @@ internal class GitHubApi : IGitHubApi
         var uri = new Uri($"{BaseUrl}/repos/{organization}/{repository}");
         _logger.LogDebug("Fetching repository from {Uri}", uri);
 
-        try
+        using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
         {
-            using var response = await SendAsync(uri, cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("GitHub Api returned with status code `{Code}` for `{Uri}`", response.StatusCode, uri);
-                return null;
-            }
-
-            using var document = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken).ConfigureAwait(false);
-            return document.RootElement.TryGetProperty("id", out var id) && id.TryGetUInt64(out var value) ? value : null;
-        }
-        catch (OperationCanceledException)
-        {
-            // ignore
-        }
-        catch (GitHubRateLimitedException)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            _logger.LogWarning(e, "Exception fetching repository from `{Uri}`", uri);
+            _logger.LogWarning("GitHub Api returned with status code `{Code}` for `{Uri}`", response.StatusCode, uri);
+            response.EnsureSuccessStatusCode();
         }
 
-        return null;
+        using var document = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return document.RootElement.TryGetProperty("id", out var id) && id.TryGetUInt64(out var value) ? value : null;
     }
 }

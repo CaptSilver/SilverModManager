@@ -133,6 +133,39 @@ public class ModIoApiTests
     }
 
     [Fact]
+    public async Task A429ThroughTheSharedRetryingClientIsNotRetried()
+    {
+        var handler = new CountingTooManyRequestsHandler();
+        var store = new InMemorySecretStore();
+        await store.SetAsync(ModIoSecretKeys.Token, "tok-1", CancellationToken.None);
+        using var client = HttpDownloader.Services.BuildClient(handler, TimeSpan.FromMilliseconds(1));
+        var api = new ModIoApi(client, store, new HostThrottle(), new FakeTimeProvider(), ModIoSettings.Default);
+
+        var act = async () => await api.Mods(6715, new ModIoQuery("", "-date_updated", 0, 30), CancellationToken.None);
+
+        await act.Should().ThrowAsync<ModIoRateLimitedException>();
+        handler.Requests.Should().Be(1, "mod.io handles 429 itself and must opt out of the shared client's 429 retries");
+    }
+
+    private sealed class CountingTooManyRequestsHandler : HttpMessageHandler
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                RequestMessage = request,
+                Content = new StringContent("""{"error":{"code":429,"error_ref":11009,"message":"slow down"}}"""),
+            };
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
     public async Task TheBearerHeaderCarriesTheStoredToken()
     {
         var handler = new RecordingHandler().Add(HttpMethod.Get, $"{Root}/mods", ModIoJson.Mods);

@@ -180,6 +180,51 @@ public class GitHubModSourceTests(IServiceProvider serviceProvider, IConnection 
     }
 
     [Fact]
+    public async Task HttpFailureWhenRefreshingKeepsTheCachedRelease()
+    {
+        var rig = Arrange(connection);
+        var entry = rig.Entries.For(rig.Game).Single();
+        var initial = await rig.Releases.Latest(entry, force: false, CancellationToken.None);
+        initial.Should().NotBeNull();
+        rig.Time.Advance(GitHubReleases.RefreshAge + TimeSpan.FromMinutes(1));
+        rig.Api.Failure = new HttpRequestException("unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable);
+
+        var refreshed = await rig.Releases.Latest(entry, force: true, CancellationToken.None);
+
+        refreshed.Should().BeSameAs(initial, "a transient HTTP failure falls back to the cached release");
+    }
+
+    [Fact]
+    public async Task HttpTimeoutWhenRefreshingKeepsTheCachedRelease()
+    {
+        var rig = Arrange(connection);
+        var entry = rig.Entries.For(rig.Game).Single();
+        var initial = await rig.Releases.Latest(entry, force: false, CancellationToken.None);
+        initial.Should().NotBeNull();
+        rig.Time.Advance(GitHubReleases.RefreshAge + TimeSpan.FromMinutes(1));
+        rig.Api.Failure = new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.", new TimeoutException());
+
+        var refreshed = await rig.Releases.Latest(entry, force: true, CancellationToken.None);
+
+        refreshed.Should().BeSameAs(initial, "an HTTP timeout falls back to the cached release");
+    }
+
+    [Fact]
+    public async Task CancellationWhenRefreshingPropagatesInsteadOfReturningCache()
+    {
+        var rig = Arrange(connection);
+        var entry = rig.Entries.For(rig.Game).Single();
+        await rig.Releases.Latest(entry, force: false, CancellationToken.None);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        rig.Api.Failure = new OperationCanceledException(cts.Token);
+
+        var act = async () => await rig.Releases.Latest(entry, force: true, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task HidingAnUpdateHidesItUntilANewerReleaseAppears()
     {
         var rig = Arrange(connection);

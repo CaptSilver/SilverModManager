@@ -142,6 +142,37 @@ public class GameBananaApiTests
     }
 
     [Fact]
+    public async Task A429ThroughTheSharedRetryingClientIsNotRetried()
+    {
+        var handler = new CountingTooManyRequestsHandler();
+        using var client = HttpDownloader.Services.BuildClient(handler, TimeSpan.FromMilliseconds(1));
+        var api = new GameBananaApi(client, new HostThrottle(), new FakeTimeProvider(), GameBananaSettings.Default);
+
+        var act = () => api.Profile(1, CancellationToken.None);
+
+        await act.Should().ThrowAsync<GameBananaRateLimitedException>();
+        handler.Requests.Should().Be(1, "GameBanana handles 429 itself and must opt out of the shared client's 429 retries");
+    }
+
+    private sealed class CountingTooManyRequestsHandler : HttpMessageHandler
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                RequestMessage = request,
+                Content = new StringContent("{}"),
+            };
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
     public async Task AnUnreadableReplyIsAUserFacingFailure()
     {
         var handler = new RoutingHandler().Add($"{Root}/Mod/1/ProfilePage", "<html>maintenance</html>");

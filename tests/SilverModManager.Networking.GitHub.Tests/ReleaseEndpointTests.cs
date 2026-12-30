@@ -126,6 +126,76 @@ public class ReleaseEndpointTests
     }
 
     [Fact]
+    public async Task FetchReleasesPropagatesCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, new HttpClient(new ThrowingHandler(_ => throw new OperationCanceledException(cts.Token))), new InMemorySecretStore());
+
+        var act = async () => await api.FetchReleases("o", "r", cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task FetchReleasePropagatesCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, new HttpClient(new ThrowingHandler(_ => throw new OperationCanceledException(cts.Token))), new InMemorySecretStore());
+
+        var act = async () => await api.FetchMarkedLatestRelease("o", "r", cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task FetchRepositoryIdPropagatesCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, new HttpClient(new ThrowingHandler(_ => throw new OperationCanceledException(cts.Token))), new InMemorySecretStore());
+
+        var act = async () => await api.FetchRepositoryId("o", "r", cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task NonNotFoundHttpStatusThrowsHttpRequestException()
+    {
+        var handler = new RecordingHandler("{}", HttpStatusCode.ServiceUnavailable);
+        var api = CreateApi(handler);
+
+        (await FluentActions.Awaiting(async () => await api.FetchReleases("o", "r"))
+            .Should().ThrowAsync<HttpRequestException>())
+            .Which.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+
+        (await FluentActions.Awaiting(async () => await api.FetchMarkedLatestRelease("o", "r"))
+            .Should().ThrowAsync<HttpRequestException>())
+            .Which.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+
+        (await FluentActions.Awaiting(async () => await api.FetchRepositoryId("o", "r"))
+            .Should().ThrowAsync<HttpRequestException>())
+            .Which.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
+    public async Task TransportFailureThrowsHttpRequestException()
+    {
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, new HttpClient(new ThrowingHandler(_ => throw new HttpRequestException("network unreachable"))), new InMemorySecretStore());
+
+        await FluentActions.Awaiting(async () => await api.FetchMarkedLatestRelease("o", "r"))
+            .Should().ThrowAsync<HttpRequestException>();
+    }
+
+    private sealed class ThrowingHandler(Func<HttpRequestMessage, HttpResponseMessage> action) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(action(request));
+    }
+
+    [Fact]
     public async Task AssetDigestParsesToASha256Value()
     {
         var handler = new RecordingHandler(ReleaseJson(AssetJson("a.zip", "sha256:" + DigestHex)));

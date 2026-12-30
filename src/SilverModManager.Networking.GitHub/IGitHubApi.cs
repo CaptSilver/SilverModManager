@@ -26,7 +26,7 @@ public interface IGitHubApi
     ValueTask<Release?> FetchLatestRelease(string organization, string repository, IComparer<Release>? comparer = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Fetches the release with the given tag. Null when there is no such release or the request fails.
+    /// Fetches the release with the given tag. Null when there is no such release (404).
     /// </summary>
     ValueTask<Release?> FetchReleaseByTag(string organization, string repository, string tag, CancellationToken cancellationToken = default);
 
@@ -49,7 +49,7 @@ public interface IGitHubApi
 
     /// <summary>
     /// The numeric id of the repository, which stays the same when it is renamed or transferred. Null when there is no
-    /// such repository or the request fails.
+    /// such repository (404).
     /// </summary>
     ValueTask<ulong?> FetchRepositoryId(string organization, string repository, CancellationToken cancellationToken = default);
 

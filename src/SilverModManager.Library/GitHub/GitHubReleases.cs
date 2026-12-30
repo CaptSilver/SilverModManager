@@ -1,5 +1,6 @@
 using System.Reactive;
 using System.Reactive.Subjects;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using SilverModManager.Networking.GitHub;
 using SilverModManager.Networking.GitHub.DTOs;
@@ -69,7 +70,17 @@ internal sealed class GitHubReleases(IGitHubApi api, GitHubShelfEntries entries,
             // Another caller may have asked while this one waited.
             if (!force && Fresh(key) is { } meanwhile) return meanwhile;
 
-            var release = await Fetch(repository, cancellationToken);
+            Release? release;
+            try
+            {
+                release = await Fetch(repository, cancellationToken);
+            }
+            catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException { InnerException: TimeoutException } && !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(e, "Could not fetch releases for {Repository} from GitHub; using cached release if available", repository.Name);
+                return Peek(repository);
+            }
+
             if (release is null) return Peek(repository);
 
             lock (_lock) _kept[key] = new Kept(release, time.GetUtcNow());
@@ -109,7 +120,16 @@ internal sealed class GitHubReleases(IGitHubApi api, GitHubShelfEntries entries,
     {
         if (IdOf(repository) is not null) return;
 
-        var id = await api.FetchRepositoryId(repository.Owner, repository.Repository, cancellationToken);
+        ulong? id;
+        try
+        {
+            id = await api.FetchRepositoryId(repository.Owner, repository.Repository, cancellationToken);
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException { InnerException: TimeoutException } && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not fetch repository id for {Repository} from GitHub; it will be asked for again", repository.Name);
+            return;
+        }
         if (id is not { } learned)
         {
             logger.LogDebug("GitHub gave no id for {Repository}; it will be asked for again", repository.Name);

@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -452,9 +451,15 @@ public record HttpDownloadJob : IJobDefinitionWithStart<HttpDownloadJob, Absolut
             cancellationToken: context.CancellationToken
         ).ConfigureAwait(false);
 
-        response.EnsureSuccessStatusCode();
+        if (response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
+        {
+            _state.AcceptRanges = false;
+            _state.ETag = Optional<EntityTagHeaderValue>.None;
+            _state.ContentLength = Optional<Size>.None;
+            return;
+        }
 
-        // https://datatracker.ietf.org/doc/html/rfc7233#section-5.1.2
+        response.EnsureSuccessStatusCode();
         // "bytes" and "none" are the only range units we care about,
         // "none" meaning the server doesn't support ranges
         _state.AcceptRanges = response.Headers.AcceptRanges.Contains("bytes");
@@ -466,17 +471,15 @@ public record HttpDownloadJob : IJobDefinitionWithStart<HttpDownloadJob, Absolut
 
     private static ResiliencePipeline<AbsolutePath> BuildResiliencePipeline()
     {
-        ImmutableArray<Type> networkExceptions =
-        [
-            typeof(HttpIOException),
-            typeof(HttpRequestException),
-            typeof(SocketException),
-        ];
-
+        // Only retry transport/connect failures here. HTTP error statuses (404/403 final statuses, and 5xx already
+        // retried by the shared HttpClient) and connect timeouts (HostNotRespondingException) are not retried again.
         var pipeline = new ResiliencePipelineBuilder<AbsolutePath>()
             .AddRetry(new RetryStrategyOptions<AbsolutePath>
             {
-                ShouldHandle = args => ValueTask.FromResult(args.Outcome.Exception is not null && networkExceptions.Contains(args.Outcome.Exception.GetType())),
+                ShouldHandle = args => ValueTask.FromResult(
+                    args.Outcome.Exception is { } ex
+                    && ex is not HostNotRespondingException
+                    && IsConnectFailure(ex)),
                 BackoffType = DelayBackoffType.Exponential,
                 UseJitter = true,
                 MaxRetryAttempts = 3,

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SilverModManager.Abstractions.Downloads;
+using SilverModManager.Abstractions.HttpDownloads;
 using SilverModManager.Networking.GameBanana.DTOs;
 using SilverModManager.Sdk.Games;
 
@@ -58,7 +59,9 @@ internal sealed class GameBananaApi(HttpClient http, HostThrottle throttle, Time
     private async Task<HttpResponseMessage> Send(Uri uri, CancellationToken ct)
     {
         using var slot = await throttle.Enter(Host, ct);
-        var response = await http.GetAsync(uri, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Options.Set(HttpRequestFlags.NoRetryOnTooManyRequests, true);
+        var response = await http.SendAsync(request, ct);
         if (response.StatusCode != HttpStatusCode.TooManyRequests) return response;
 
         var wait = WaitOf(response);

@@ -296,6 +296,73 @@ public partial class AddGitHubReleaseAssetJobTests(IServiceProvider serviceProvi
     }
 
     [Fact]
+    public async Task CancellingWhileFetchingTheReleaseEndsCancelled()
+    {
+        var handler = new BlockingHandler();
+        var api = new GitHubApi(Microsoft.Extensions.Logging.Abstractions.NullLogger<GitHubApi>.Instance, new HttpClient(handler), new SilverModManager.Abstractions.Secrets.InMemorySecretStore());
+
+        var task = AddGitHubReleaseAssetJob.Create(
+            serviceProvider, api, new HttpClient(new PayloadHandler(Payload)),
+            GitHubRepositoryRef.FromName("o", "r"), "v1", suffix: ".tar.gz", acquisition: UnassignedAcquisition.Instance, nameHint: "linux", expectedSha256: null
+        );
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        serviceProvider.GetRequiredService<IJobMonitor>().Cancel(task);
+
+        async Task Finished() => await task;
+        await FluentActions.Awaiting(() => Finished().WaitAsync(TimeSpan.FromSeconds(30)))
+            .Should().ThrowAsync<OperationCanceledException>();
+        task.Job.Status.Should().Be(JobStatus.Cancelled);
+    }
+
+    [Fact]
+    public async Task ServerErrorWhileFetchingTheReleaseReportsGitHubUnreachableInsteadOfNoReleaseFound()
+    {
+        var handler = new StatusHandler(HttpStatusCode.ServiceUnavailable);
+        var api = new GitHubApi(Microsoft.Extensions.Logging.Abstractions.NullLogger<GitHubApi>.Instance, new HttpClient(handler), new SilverModManager.Abstractions.Secrets.InMemorySecretStore());
+
+        var task = AddGitHubReleaseAssetJob.Create(
+            serviceProvider, api, new HttpClient(new PayloadHandler(Payload)),
+            GitHubRepositoryRef.FromName("o", "r"), "v1", suffix: ".tar.gz", acquisition: UnassignedAcquisition.Instance, nameHint: "linux", expectedSha256: null
+        );
+
+        var thrown = await FluentActions.Awaiting(async () => await task)
+            .Should().ThrowAsync<SilverModManager.Sdk.Errors.UserFacingException>();
+        thrown.Which.Should().NotBeOfType<ReleaseAssetIntegrityException>();
+        thrown.Which.Message.Should().NotContain("No release");
+        thrown.Which.Message.Should().Contain("GitHub").And.Contain("503");
+        task.Job.Status.Should().Be(JobStatus.Failed);
+    }
+
+    [Fact]
+    public async Task HttpTimeoutWhileFetchingTheReleaseFailsInsteadOfCancellingOrSayingNoReleaseFound()
+    {
+        var handler = new TimeoutHandler();
+        var api = new GitHubApi(Microsoft.Extensions.Logging.Abstractions.NullLogger<GitHubApi>.Instance, new HttpClient(handler), new SilverModManager.Abstractions.Secrets.InMemorySecretStore());
+
+        var task = AddGitHubReleaseAssetJob.Create(
+            serviceProvider, api, new HttpClient(new PayloadHandler(Payload)),
+            GitHubRepositoryRef.FromName("o", "r"), "v1", suffix: ".tar.gz", acquisition: UnassignedAcquisition.Instance, nameHint: "linux", expectedSha256: null
+        );
+
+        var thrown = await FluentActions.Awaiting(async () => await task)
+            .Should().ThrowAsync<GitHubUnavailableException>();
+        thrown.Which.Message.Should().Contain("GitHub").And.Contain("timed out");
+        task.Job.Status.Should().Be(JobStatus.Failed);
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(status) { RequestMessage = request });
+    }
+
+    private sealed class TimeoutHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromException<HttpResponseMessage>(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.", new TimeoutException()));
+    }
+
+    [Fact]
     public async Task CancellingTheJobStopsTheDownloadAndAddsNothing()
     {
         var handler = new BlockingHandler();

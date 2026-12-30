@@ -192,8 +192,9 @@ public class GitHubTokenTests
         var handler = new RejectsTokensHandler("[]");
         var api = new GitHubApi(NullLogger<GitHubApi>.Instance, new HttpClient(new UnauthorizedHandler(handler)), new InMemorySecretStore());
 
-        (await api.FetchReleases("o", "r")).Should().BeNull();
+        var act = async () => await api.FetchReleases("o", "r");
 
+        (await act.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         handler.Authorizations.Should().ContainSingle();
     }
 

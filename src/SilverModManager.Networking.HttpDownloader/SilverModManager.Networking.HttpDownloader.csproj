@@ -17,5 +17,8 @@
     
     <ItemGroup>
         <InternalsVisibleTo Include="SilverModManager.Networking.HttpDownloader.Tests" />
+        <InternalsVisibleTo Include="SilverModManager.Networking.ModIo.Tests" />
+        <InternalsVisibleTo Include="SilverModManager.Networking.GameBanana.Tests" />
+        <InternalsVisibleTo Include="SilverModManager.Networking.GitHub.Tests" />
     </ItemGroup>
 </Project>

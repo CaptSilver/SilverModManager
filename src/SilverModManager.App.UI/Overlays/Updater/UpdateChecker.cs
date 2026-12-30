@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SilverModManager.App.UI.Settings;
@@ -50,6 +51,12 @@ public class UpdateChecker
         {
             // The check runs unasked at startup, so a used-up request budget is not worth a dialog.
             _logger.LogInformation("Not checking for an update: {Reason}", e.Message);
+            return null;
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException { InnerException: TimeoutException } && !cancellationToken.IsCancellationRequested)
+        {
+            // Startup update checks must not fail when GitHub is unreachable, times out, or returns an error status.
+            _logger.LogWarning(e, "Not checking for an update because GitHub could not be reached");
             return null;
         }
 

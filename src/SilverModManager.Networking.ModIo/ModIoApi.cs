@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SilverModManager.Abstractions.Downloads;
+using SilverModManager.Abstractions.HttpDownloads;
 using SilverModManager.Abstractions.Secrets;
 
 namespace SilverModManager.Networking.ModIo;
@@ -126,6 +127,7 @@ internal sealed class ModIoApi(HttpClient http, ISecretStore secrets, HostThrott
     {
         using var slot = await throttle.Enter(Host, ct);
         using var request = new HttpRequestMessage(method, uri) { Content = content };
+        request.Options.Set(HttpRequestFlags.NoRetryOnTooManyRequests, true);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         try
         {

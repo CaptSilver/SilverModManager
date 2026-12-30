@@ -82,14 +82,14 @@ public static class Services
                  && request.Options.TryGetValue(HttpRequestFlags.NoRetryOnTooManyRequests, out var flagged) && flagged);
     }
 
-    private static HttpClient BuildClient()
+    internal static HttpClient BuildClient(HttpMessageHandler? innerHandler = null, TimeSpan? retryDelay = null)
     {
         var pipeline = new ResiliencePipelineBuilder<HttpResponseMessage>()
             .AddRetry(new HttpRetryStrategyOptions
             {
                 BackoffType = DelayBackoffType.Exponential,
                 MaxRetryAttempts = 3,
-                Delay = TimeSpan.FromSeconds(3),
+                Delay = retryDelay ?? TimeSpan.FromSeconds(3),
                 UseJitter = true,
                 // A host that doesn't connect within the timeout won't on the next try either; retrying would only
                 // multiply the wait. Everything else transient keeps the default handling.
@@ -99,7 +99,7 @@ public static class Services
 
         HttpMessageHandler handler = new ResilienceHandler(pipeline)
         {
-            InnerHandler = CreateHandler(),
+            InnerHandler = innerHandler ?? CreateHandler(),
         };
 
         var client = new HttpClient(handler)

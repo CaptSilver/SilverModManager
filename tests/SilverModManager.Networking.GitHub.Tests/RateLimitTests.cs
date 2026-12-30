@@ -27,9 +27,13 @@ public class RateLimitTests
         }
     }
 
-    private static HttpResponseMessage Reply(HttpStatusCode status, string body, long? remaining, DateTimeOffset? reset)
+    private static HttpResponseMessage Reply(HttpStatusCode status, string body, long? remaining, DateTimeOffset? reset, HttpRequestMessage? request = null)
     {
-        var response = new HttpResponseMessage(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+        var response = new HttpResponseMessage(status)
+        {
+            RequestMessage = request,
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
         if (remaining is { } left) response.Headers.Add("x-ratelimit-remaining", left.ToString());
         if (reset is { } at) response.Headers.Add("x-ratelimit-reset", at.ToUnixTimeSeconds().ToString());
         return response;
@@ -59,9 +63,9 @@ public class RateLimitTests
         var time = new FakeTimeProvider();
         var handler = new ScriptedHandler(_ => Reply(HttpStatusCode.Forbidden, "{}", remaining: 12, DateTimeOffset.UnixEpoch));
 
-        var release = await CreateApi(handler, time).FetchMarkedLatestRelease("o", "r");
+        var act = async () => await CreateApi(handler, time).FetchMarkedLatestRelease("o", "r");
 
-        release.Should().BeNull();
+        (await act.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Fact]
@@ -144,5 +148,32 @@ public class RateLimitTests
         var handler = new ScriptedHandler(_ => Reply(HttpStatusCode.NotFound, "{}", remaining: 50, null));
 
         (await CreateApi(handler, new FakeTimeProvider()).FetchRepositoryId("o", "gone")).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A429ThroughTheSharedRetryingClientIsNotRetried()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var handler = new ScriptedHandler(request => Reply(HttpStatusCode.TooManyRequests, "{}", remaining: 0, time.GetUtcNow().AddMinutes(3), request));
+        using var client = HttpDownloader.Services.BuildClient(handler, TimeSpan.FromMilliseconds(1));
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, client, new InMemorySecretStore(), time);
+
+        var act = async () => await api.FetchMarkedLatestRelease("o", "r");
+
+        await act.Should().ThrowAsync<GitHubRateLimitedException>();
+        handler.Requests.Should().Be(1, "GitHubApi handles rate limits itself and must opt out of the shared client's 429 retries");
+    }
+
+    [Fact]
+    public async Task ValidateToken429ThroughTheSharedRetryingClientIsNotRetried()
+    {
+        var handler = new ScriptedHandler(request => Reply(HttpStatusCode.TooManyRequests, "{}", remaining: 0, DateTimeOffset.UtcNow.AddMinutes(3), request));
+        using var client = HttpDownloader.Services.BuildClient(handler, TimeSpan.FromMilliseconds(1));
+        var api = new GitHubApi(NullLogger<GitHubApi>.Instance, client, new InMemorySecretStore());
+
+        var act = async () => await api.ValidateToken("ghp_test", CancellationToken.None);
+
+        await act.Should().ThrowAsync<HttpRequestException>();
+        handler.Requests.Should().Be(1, "token validation must also opt out of the shared client's 429 retries");
     }
 }
