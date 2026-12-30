@@ -34,8 +34,24 @@ public sealed class ImageDecoder<TResourceIdentifier> : ANestedResourceLoader<TR
         return format switch
         {
             DecoderType.Qoi => DecodeQoi(),
-            DecoderType.Skia => SKBitmap.Decode(data),
+            DecoderType.Skia => DecodeSkia(),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
         };
+
+        SKBitmap DecodeSkia()
+        {
+            SKBitmap? decoded;
+            try
+            {
+                decoded = SKBitmap.Decode(data);
+            }
+            catch (ArgumentNullException ex)
+            {
+                throw new InvalidDataException("Failed to decode image data with SkiaSharp.", ex);
+            }
+
+            return decoded ?? throw new InvalidDataException("Failed to decode image data with SkiaSharp.");
+        }
 
         unsafe SKBitmap DecodeQoi()
         {
@@ -50,14 +66,21 @@ public sealed class ImageDecoder<TResourceIdentifier> : ANestedResourceLoader<TR
             );
 
             var skBitmap = new SKBitmap(skImageInfo);
+            try
+            {
+                var pixels = skBitmap.GetPixels(out var length);
+                ArgumentOutOfRangeException.ThrowIfZero(pixels);
 
-            var pixels = skBitmap.GetPixels(out var length);
-            ArgumentOutOfRangeException.ThrowIfZero(pixels);
+                var span = new Span<byte>((void*) pixels, (int) length);
+                qoiImage.Data.CopyTo(span);
 
-            var span = new Span<byte>((void*) pixels, (int) length);
-            qoiImage.Data.CopyTo(span);
-
-            return skBitmap;
+                return skBitmap;
+            }
+            catch
+            {
+                skBitmap.Dispose();
+                throw;
+            }
         }
     }
 }

@@ -20,12 +20,13 @@ public sealed class ImageEncoder<TResourceIdentifier> : ANestedResourceLoader<TR
         TResourceIdentifier resourceIdentifier,
         CancellationToken cancellationToken)
     {
-        var skBitmap = resource.Data;
+        using var skBitmap = resource.Data;
 
         var encoded = _encoderType switch
         {
             EncoderType.Qoi => ToQoi(),
             EncoderType.SkiaWebp => WithSkia(),
+            _ => throw new ArgumentOutOfRangeException(nameof(_encoderType), _encoderType, null),
         };
 
         return ValueTask.FromResult(new Resource<byte[]>
@@ -42,9 +43,10 @@ public sealed class ImageEncoder<TResourceIdentifier> : ANestedResourceLoader<TR
             {
                 EncoderType.SkiaWebp => SKEncodedImageFormat.Webp,
                 EncoderType.Qoi => throw new NotSupportedException(),
+                _ => throw new ArgumentOutOfRangeException(nameof(_encoderType), _encoderType, null),
             };
 
-            resource.Data.Encode(ms, skiaFormat, quality: 80);
+            skBitmap.Encode(ms, skiaFormat, quality: 80);
             return ms.ToArray();
         }
 

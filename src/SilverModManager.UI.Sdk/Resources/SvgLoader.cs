@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Xml;
 using Avalonia.Media;
 using Avalonia.Svg.Skia;
@@ -12,19 +11,28 @@ public sealed class SvgLoader<TResourceIdentifier, TInnerType> : ANestedResource
 {
     public delegate IResourceLoader<TResourceIdentifier, TInnerType> Factory(IResourceLoader<TResourceIdentifier, byte[]> inner);
 
+    private static readonly XmlReaderSettings SvgXmlReaderSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+    };
+
     private readonly IResourceLoader<TResourceIdentifier, TInnerType> _next;
-    private readonly ConcurrentDictionary<TResourceIdentifier, Resource<byte[]>> _resources = new();
+    private readonly AsyncLocal<Resource<byte[]>?> _currentResource = new();
 
     public SvgLoader(
         Factory factory,
         IResourceLoader<TResourceIdentifier, byte[]> innerLoader
     ) : base(innerLoader)
     {
-        var loader = ResourceLoader.Create<TResourceIdentifier, byte[], ConcurrentDictionary<TResourceIdentifier, Resource<byte[]>>>(_resources, static (resources, resourceIdentifier, _) =>
-        {
-            var resource = resources[resourceIdentifier];
-            return ValueTask.FromResult(resource);
-        });
+        var loader = ResourceLoader.Create<TResourceIdentifier, byte[], AsyncLocal<Resource<byte[]>?>>(
+            _currentResource,
+            static (currentResource, resourceIdentifier, _) =>
+            {
+                var resource = currentResource.Value
+                    ?? throw new InvalidOperationException($"No buffered resource is available for '{resourceIdentifier}'.");
+                return ValueTask.FromResult(resource);
+            });
 
         _next = factory.Invoke(loader);
     }
@@ -46,7 +54,8 @@ public sealed class SvgLoader<TResourceIdentifier, TInnerType> : ANestedResource
             return resource.WithData<IImage>(svgImage);
         }
 
-        var didAdd = _resources.TryAdd(resourceIdentifier, resource);
+        var previous = _currentResource.Value;
+        _currentResource.Value = resource;
 
         try
         {
@@ -55,21 +64,28 @@ public sealed class SvgLoader<TResourceIdentifier, TInnerType> : ANestedResource
         }
         finally
         {
-            if (didAdd) _resources.TryRemove(resourceIdentifier, out _);
+            _currentResource.Value = previous;
         }
     }
 
     private static bool IsSvg(byte[] data)
     {
+        var offset = 0;
+        if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
+            offset = 3;
+
+        while (offset < data.Length && data[offset] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            offset++;
+
+        if (offset >= data.Length || data[offset] != (byte)'<')
+            return false;
+
         using var stream = new MemoryStream(data, writable: false);
         try
         {
-            var firstByte = stream.ReadByte();
-            if (firstByte != ('<' & 0xFF)) return false;
-
-            stream.Seek(0, SeekOrigin.Begin);
-            using var xmlReader = XmlReader.Create(stream);
-            return xmlReader.MoveToContent() == XmlNodeType.Element && "svg".Equals(xmlReader.Name, StringComparison.OrdinalIgnoreCase);
+            using var xmlReader = XmlReader.Create(stream, SvgXmlReaderSettings);
+            return xmlReader.MoveToContent() == XmlNodeType.Element
+                && "svg".Equals(xmlReader.Name, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

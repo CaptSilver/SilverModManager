@@ -1,0 +1,18 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Keyboard and gamepad focus ring scales with density (Desktop 2, Couch 3). -->
+    <Style Selector=":is(Control):not(ComboBox):not(TextBox)">
+        <Setter Property="FocusAdorner">
+            <FocusAdornerTemplate>
+                <Rectangle Stroke="{DynamicResource FocusSubduedBrush}"
+                           StrokeThickness="{DynamicResource FocusRingThickness}"
+                           RadiusX="4"
+                           RadiusY="4"
+                           Margin="-2"
+                           IsHitTestVisible="False" />
+            </FocusAdornerTemplate>
+        </Setter>
+    </Style>
+
+</Styles>

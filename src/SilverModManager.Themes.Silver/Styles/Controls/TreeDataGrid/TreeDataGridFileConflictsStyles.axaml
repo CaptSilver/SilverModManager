@@ -166,7 +166,7 @@
 
             <Setter Property="Opacity" Value="1" />
             <Setter Property="Height" Value="52" />
-            <Setter Property="MinHeight" Value="52" />
+            <Setter Property="MinHeight" Value="{DynamicResource RowMinHeight}" />
             <Setter Property="Margin" Value="0" />
 
             <!-- templated bindings (passed down to Border#RowBorder) -->

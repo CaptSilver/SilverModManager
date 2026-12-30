@@ -138,6 +138,7 @@
         <Style Selector="^.Compact">
             <Style Selector="^ TreeDataGridRow">
                 <Setter Property="Height" Value="32" />
+                <Setter Property="MinHeight" Value="32" />
                 <Style Selector="^ ToggleButton">
                     <Setter Property="Width" Value="20" />
                     <Setter Property="Height" Value="20" />
@@ -261,6 +262,7 @@
     <Style Selector="TreeDataGridRow">
 
         <Setter Property="Height" Value="46" />
+        <Setter Property="MinHeight" Value="{DynamicResource RowMinHeight}" />
         <Setter Property="ClipToBounds" Value="False" />
         <Setter Property="Background" Value="{StaticResource BrandTranslucentDark300Brush}" />
 

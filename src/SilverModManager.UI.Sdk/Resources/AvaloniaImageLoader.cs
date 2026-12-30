@@ -16,7 +16,7 @@ public sealed class AvaloniaImageLoader<TResourceIdentifier> : ANestedResourceLo
         TResourceIdentifier resourceIdentifier,
         CancellationToken cancellationToken)
     {
-        var skBitmap = resource.Data;
+        using var skBitmap = resource.Data;
         var bitmap = ToBitmap(skBitmap);
 
         return ValueTask.FromResult(new Resource<Bitmap>
