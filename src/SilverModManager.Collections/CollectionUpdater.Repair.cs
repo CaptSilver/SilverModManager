@@ -93,23 +93,28 @@ public static partial class CollectionUpdater
     /// <exception cref="InvalidOperationException">The collection is being installed or updated right now. Nothing was changed.</exception>
     public static async ValueTask<CollectionRepairResult> Repair(IServiceProvider serviceProvider, NexusCollectionLoadoutGroup.ReadOnly group, bool dryRun = false, CancellationToken cancellationToken = default)
     {
-        var key = (group.Collection.Id, group.AsCollectionGroup().AsLoadoutItemGroup().AsLoadoutItem().LoadoutId);
+        var key = KeyOf(group);
+        if (dryRun)
+        {
+            if (IsUpdating(key))
+                throw new InvalidOperationException("The collection is being updated. Wait for it to finish, then try again.");
+            group = ValidateRepairGroup(serviceProvider, group);
+            return await RepairUnlocked(serviceProvider, group, dryRun: true, cancellationToken);
+        }
 
-        await Gate.WaitAsync(cancellationToken);
-        // Reported as an update, so an open page keeps its install actions off until the repair is done.
-        SetUpdating(key, true);
-        try
+        return await WithExclusive(key, async () =>
         {
-            group = NexusCollectionLoadoutGroup.Load(serviceProvider.GetRequiredService<IConnection>().Db, group.Id);
-            if (group.IsValid() is false) throw new InvalidOperationException("The collection is no longer installed in this loadout.");
-            ThrowIfInstalling(serviceProvider.GetRequiredService<IJobMonitor>(), group);
-            return await RepairUnlocked(serviceProvider, group, dryRun, cancellationToken);
-        }
-        finally
-        {
-            SetUpdating(key, false);
-            Gate.Release();
-        }
+            group = ValidateRepairGroup(serviceProvider, group);
+            return await RepairUnlocked(serviceProvider, group, dryRun: false, cancellationToken);
+        }, cancellationToken);
+    }
+
+    private static NexusCollectionLoadoutGroup.ReadOnly ValidateRepairGroup(IServiceProvider serviceProvider, NexusCollectionLoadoutGroup.ReadOnly group)
+    {
+        group = NexusCollectionLoadoutGroup.Load(serviceProvider.GetRequiredService<IConnection>().Db, group.Id);
+        if (group.IsValid() is false) throw new InvalidOperationException("The collection is no longer installed in this loadout.");
+        ThrowIfInstalling(serviceProvider.GetRequiredService<IJobMonitor>(), group);
+        return group;
     }
 
     private static void ThrowIfInstalling(IJobMonitor jobMonitor, NexusCollectionLoadoutGroup.ReadOnly group)

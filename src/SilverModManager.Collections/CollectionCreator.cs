@@ -309,6 +309,15 @@ public static class CollectionCreator
         return newStatus;
     }
 
+    private static LoadoutVerbRefusedException CreateGraphQlRefusal(string step, KeyValuePair<ErrorCode, IGraphQlError>[] errors)
+    {
+        var details = string.Join("; ", errors.Select(static e => e.Value.Message).Where(static m => !string.IsNullOrWhiteSpace(m)));
+        var message = string.IsNullOrWhiteSpace(details)
+            ? $"Nexus Mods rejected the request to {step}."
+            : $"Nexus Mods rejected the request to {step}: {details}";
+        return new LoadoutVerbRefusedException(message, "Collection upload failed");
+    }
+
     /// <summary>
     /// Creates a new collection.
     /// </summary>
@@ -322,33 +331,40 @@ public static class CollectionCreator
         var connection = serviceProvider.GetRequiredService<IConnection>();
 
         var (streamFactory, archiveFile, collectionManifest) = await PrepareForUpload(serviceProvider, groupId, cancellationToken);
-        await using var _ = archiveFile;
-
-        var group = CollectionGroup.Load(connection.Db, groupId);
-        using var tx = connection.BeginTransaction();
+        await using var archiveCleanup = archiveFile;
 
         var (collection, revisionId) = await nexusModsLibrary.CreateCollection(streamFactory, collectionManifest, cancellationToken);
         var uploadTime = DateTimeOffset.UtcNow;
+
+        // Link the local group as soon as the remote collection exists so a prefill or publish failure leaves it on
+        // the existing-collection draft path instead of letting retries create duplicate collections on Nexus Mods.
+        using (var linkTx = connection.BeginTransaction())
+        {
+            linkTx.Add(groupId, ManagedCollectionLoadoutGroup.Collection, collection);
+            linkTx.Add(groupId, ManagedCollectionLoadoutGroup.CurrentRevisionNumber, RevisionNumber.From(1));
+            linkTx.Add(groupId, ManagedCollectionLoadoutGroup.CurrentRevisionId, revisionId);
+            linkTx.Add(groupId, ManagedCollectionLoadoutGroup.LastUploadDate, uploadTime);
+            await linkTx.Commit();
+        }
 
         var defaultImageStreamFactory = new EmbeddedResourceStreamFactory<CollectionDownloader>("SilverModManager.Collections.default-collection-image.webp");
         var defaultImageMimeType = "image/webp";
 
         var prefillResult = await nexusModsLibrary.PrefillCollectionMetadata(collection, defaultImageStreamFactory, defaultImageMimeType, cancellationToken);
-
-        // TODO: handle result
-        prefillResult.AssertHasData();
+        if (!prefillResult.TryGetData(out _))
+            throw CreateGraphQlRefusal("prefill collection metadata", prefillResult.Errors);
 
         var result = await nexusModsLibrary.PublishRevision(revisionId, cancellationToken);
+        if (!result.TryGetData(out _))
+            throw CreateGraphQlRefusal("publish the collection revision", result.Errors);
 
-        // TODO: handle result
-        result.AssertHasData();
-
-        tx.Add(groupId, ManagedCollectionLoadoutGroup.Collection, collection);
-        tx.Add(groupId, ManagedCollectionLoadoutGroup.CurrentRevisionNumber, RevisionNumber.From(2));
-        tx.Add(groupId, ManagedCollectionLoadoutGroup.LastUploadDate, uploadTime);
-        tx.Add(groupId, ManagedCollectionLoadoutGroup.LastPublishedRevisionNumber, RevisionNumber.From(1));
-
-        await tx.Commit();
+        using (var publishTx = connection.BeginTransaction())
+        {
+            publishTx.Add(groupId, ManagedCollectionLoadoutGroup.CurrentRevisionNumber, RevisionNumber.From(2));
+            publishTx.Add(groupId, ManagedCollectionLoadoutGroup.LastPublishedRevisionNumber, RevisionNumber.From(1));
+            publishTx.Retract(groupId, ManagedCollectionLoadoutGroup.CurrentRevisionId, revisionId);
+            await publishTx.Commit();
+        }
 
         if (initialCollectionStatus is not Abstractions.NexusModsLibrary.Models.CollectionStatus.Unlisted)
         {
@@ -395,9 +411,8 @@ public static class CollectionCreator
         }
 
         var result = await nexusModsLibrary.PublishRevision(revisionId, cancellationToken);
-
-        // TODO: handle result
-        _ = result.AssertHasData();
+        if (!result.TryGetData(out _))
+            throw CreateGraphQlRefusal("publish the collection revision", result.Errors);
 
         using var tx = connection.BeginTransaction();
         tx.Add(groupId, ManagedCollectionLoadoutGroup.LastPublishedRevisionNumber, managedGroup.CurrentRevisionNumber);

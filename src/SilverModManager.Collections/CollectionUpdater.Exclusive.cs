@@ -1,8 +1,8 @@
+using System.Reactive;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Collections;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Jobs;
-using SilverModManager.Sdk.Loadouts;
 
 namespace SilverModManager.Collections;
 
@@ -16,15 +16,11 @@ public static partial class CollectionUpdater
     /// <exception cref="Exception">The one <paramref name="refuse"/> makes; <paramref name="work"/> did not run.</exception>
     public static async Task RunExclusive(IServiceProvider serviceProvider, NexusCollectionLoadoutGroup.ReadOnly group, Func<string, Exception> refuse, Func<Task> work, CancellationToken cancellationToken)
     {
-        var key = (group.Collection.Id, group.AsCollectionGroup().AsLoadoutItemGroup().AsLoadoutItem().LoadoutId);
-        lock (UpdatingLock)
-        {
-            if (Updating.Contains(key)) throw refuse("The collection is being updated. Wait for it to finish, then try again.");
-        }
+        var key = KeyOf(group);
+        if (IsUpdating(key))
+            throw refuse("The collection is being updated. Wait for it to finish, then try again.");
 
-        await Gate.WaitAsync(cancellationToken);
-        SetUpdating(key, true);
-        try
+        await WithExclusive(key, async () =>
         {
             var current = NexusCollectionLoadoutGroup.Load(serviceProvider.GetRequiredService<IConnection>().Db, group.Id);
             if (!current.IsValid()) throw refuse("The collection is no longer installed in this loadout.");
@@ -32,11 +28,7 @@ public static partial class CollectionUpdater
                 throw refuse("The collection is still being installed. Wait for it to finish, or cancel it, then try again.");
 
             await work();
-        }
-        finally
-        {
-            SetUpdating(key, false);
-            Gate.Release();
-        }
+            return Unit.Default;
+        }, cancellationToken);
     }
 }

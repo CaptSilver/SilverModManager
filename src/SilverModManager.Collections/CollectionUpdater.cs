@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reactive;
 using System.Reactive.Linq;
@@ -98,8 +99,14 @@ public sealed record CollectionUpdateResult(
 /// </summary>
 public static partial class CollectionUpdater
 {
-    // The checks only hold if nothing else installs into or removes the group between them and the switch.
-    private static readonly SemaphoreSlim Gate = new(initialCount: 1, maxCount: 1);
+    // Operations in the same loadout share its rules and sort order, so each loadout serializes its own mutations.
+    private static readonly ConcurrentDictionary<LoadoutId, SemaphoreSlim> Gates = new();
+
+    private static SemaphoreSlim GateFor(LoadoutId loadoutId) =>
+        Gates.GetOrAdd(loadoutId, static _ => new SemaphoreSlim(initialCount: 1, maxCount: 1));
+
+    private static (EntityId Collection, LoadoutId Loadout) KeyOf(NexusCollectionLoadoutGroup.ReadOnly group) =>
+        (group.Collection.Id, group.AsCollectionGroup().AsLoadoutItemGroup().AsLoadoutItem().LoadoutId);
 
     /// <summary>
     /// The group a revision of <paramref name="collection"/> is installed as in the loadout, whichever revision that is.
@@ -169,8 +176,12 @@ public static partial class CollectionUpdater
     public static IObservable<bool> ObserveIsUpdating(CollectionMetadata.ReadOnly collection, LoadoutId loadoutId)
     {
         var key = (collection.Id, loadoutId);
-        bool IsUpdating() { lock (UpdatingLock) return Updating.Contains(key); }
-        return UpdatingChanged.StartWith(Unit.Default).Select(_ => IsUpdating()).DistinctUntilChanged();
+        return UpdatingChanged.StartWith(Unit.Default).Select(_ => IsUpdating(key)).DistinctUntilChanged();
+    }
+
+    private static bool IsUpdating((EntityId Collection, LoadoutId Loadout) key)
+    {
+        lock (UpdatingLock) return Updating.Contains(key);
     }
 
     private static void SetUpdating((EntityId, LoadoutId) key, bool value)
@@ -182,6 +193,25 @@ public static partial class CollectionUpdater
         }
 
         UpdatingChanged.OnNext(Unit.Default);
+    }
+
+    private static async ValueTask<T> WithExclusive<T>(
+        (EntityId Collection, LoadoutId Loadout) key,
+        Func<ValueTask<T>> work,
+        CancellationToken cancellationToken)
+    {
+        var gate = GateFor(key.Loadout);
+        await gate.WaitAsync(cancellationToken);
+        SetUpdating(key, true);
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            SetUpdating(key, false);
+            gate.Release();
+        }
     }
 
     /// <summary>
@@ -203,13 +233,11 @@ public static partial class CollectionUpdater
     {
         var connection = serviceProvider.GetRequiredService<IConnection>();
         var monitor = serviceProvider.GetRequiredService<IJobMonitor>();
-        var key = (group.Collection.Id, group.AsCollectionGroup().AsLoadoutItemGroup().AsLoadoutItem().LoadoutId);
+        var key = KeyOf(group);
 
         var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(CollectionUpdater));
 
-        await Gate.WaitAsync(cancellationToken);
-        SetUpdating(key, true);
-        try
+        return await WithExclusive(key, async () =>
         {
             group = CheckCanSwitch(connection.Db, monitor, group, newRevision);
             var repaired = await RepairUnlocked(serviceProvider, group, dryRun: false, cancellationToken);
@@ -260,12 +288,7 @@ public static partial class CollectionUpdater
                 kept,
                 [.. repaired.SkippedRules, .. skippedRules],
                 failure);
-        }
-        finally
-        {
-            SetUpdating(key, false);
-            Gate.Release();
-        }
+        }, cancellationToken);
     }
 
     /// <summary>

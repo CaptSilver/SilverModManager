@@ -224,9 +224,20 @@ public class LoadoutViewModel : APageViewModel<ILoadoutViewModel>, ILoadoutViewM
                         ? Abstractions.NexusModsLibrary.Models.CollectionStatus.Listed
                         : Abstractions.NexusModsLibrary.Models.CollectionStatus.Unlisted;
 
-                    var collection = await CollectionCreator.CreateCollection(serviceProvider, collectionGroupId.Value, initialCollectionStatus,
-                        cancellationToken
-                    );
+                    CollectionMetadata.ReadOnly collection;
+                    try
+                    {
+                        collection = await CollectionCreator.CreateCollection(serviceProvider, collectionGroupId.Value, initialCollectionStatus,
+                            cancellationToken
+                        );
+                    }
+                    catch (UserFacingException refusal)
+                    {
+                        if (CollectionCreator.IsCollectionUploaded(_connection, collectionGroupId.Value, out _))
+                            IsCollectionUploaded.Value = true;
+                        await errorPresenter.Report(refusal, UploadActivity);
+                        return;
+                    }
 
                     IsCollectionUploaded.Value = true;
                     HasOutstandingChanges.Value = false;

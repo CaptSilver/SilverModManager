@@ -68,6 +68,8 @@ public class CollectionDownloader
         _mappingCache = serviceProvider.GetRequiredService<IGameDomainToGameIdMappingCache>();
     }
 
+    internal IDb CurrentDb => _connection.Db;
+
     /// <summary>
     /// Gets or adds a revision. The collection file, when it has to be downloaded, is for the game of <paramref name="target"/>.
     /// </summary>
@@ -134,6 +136,15 @@ public class CollectionDownloader
             var fileName = contentDispositionFileName is null ? Optional<RelativePath>.None : RelativePath.FromUnsanitizedInput(contentDispositionFileName);
 
             return new DirectDownloadResult(CanDownload: true, FileName: fileName);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e) when (e is HttpRequestException or TimeoutException or OperationCanceledException || TimeoutDetection.HasTimeoutInChain(e))
+        {
+            _logger.LogWarning(e, "Transport or timeout error while checking if `{Uri}` can be downloaded directly", download.Uri);
+            throw;
         }
         catch (Exception e)
         {
@@ -266,7 +277,7 @@ public class CollectionDownloader
     /// <summary>
     /// Downloads everything in the revision, for the game of <paramref name="target"/>.
     /// </summary>
-    public async ValueTask DownloadItems(
+    public async ValueTask<DownloadCollectionResult> DownloadItems(
         CollectionRevisionMetadata.ReadOnly revisionMetadata,
         ItemType itemType,
         IDb db,
@@ -284,7 +295,7 @@ public class CollectionDownloader
             MaxDegreeOfParallelism = _serviceProvider.GetRequiredService<ISettingsManager>().Get<DownloadSettings>().MaxParallelDownloads,
         };
 
-        await _jobMonitor.Begin<DownloadCollectionJob, R3.Unit>(job);
+        return await _jobMonitor.Begin<DownloadCollectionJob, DownloadCollectionResult>(job);
     }
 
     /// <summary>

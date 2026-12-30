@@ -25,6 +25,9 @@ internal static class Verbs
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private sealed record CreatedCollectionRow(string Id, string Name, bool IsReadOnly);
+    private sealed record DownloadFailureReport(string[] Installed, object[] Pending, MissingLinkRow[] MissingLinks, FailedDownloadRow[] Failed);
+    private sealed record MissingLinkRow(string Name, string Uri);
+    private sealed record FailedDownloadRow(string Name, string Reason);
 
     internal static IServiceCollection AddCollectionVerbs(this IServiceCollection collection) =>
         collection
@@ -62,9 +65,14 @@ internal static class Verbs
 
         if (await CollectionInstallReport.IsPremium(loginManager, token))
         {
-            await collectionDownloader.DownloadItems(revisionMetadata, itemType: CollectionDownloader.ItemType.Required, db: connection.Db, target: loadout.LoadoutId,
+            var downloadResult = await collectionDownloader.DownloadItems(revisionMetadata, itemType: CollectionDownloader.ItemType.Required, db: connection.Db, target: loadout.LoadoutId,
                 cancellationToken: token
             );
+
+            if (downloadResult.HasMissingItems)
+            {
+                return await ReportDownloadFailures(renderer, serviceProvider.GetRequiredService<IFileSystem>(), downloadResult, json);
+            }
         }
         else
         {
@@ -73,6 +81,33 @@ internal static class Verbs
         }
 
         return await CollectionInstallReport.Run(renderer, serviceProvider, loadout, collectionFile, revisionMetadata, json, token);
+    }
+
+    private static async Task<int> ReportDownloadFailures(
+        IRenderer renderer,
+        IFileSystem fileSystem,
+        DownloadCollectionResult result,
+        bool json)
+    {
+        if (!result.HasFailures && result.HasManualOnly)
+            return await CollectionInstallReport.ReportMissingLinks(renderer, result.ManualOnlyItems, json);
+
+        if (json)
+        {
+            var missing = result.ManualOnlyItems.Select(static item => new MissingLinkRow(item.Download.Name, item.Uri.ToString())).ToArray();
+            var failed = result.FailedItems.Select(item => new FailedDownloadRow(item.Name, CliErrors.Describe(item.Exception, fileSystem))).ToArray();
+            await renderer.TextLine(JsonSerializer.Serialize(new DownloadFailureReport([], [], missing, failed), CliJson.Options));
+            return CliErrors.RefusalExitCode;
+        }
+
+        if (result.HasManualOnly)
+            await CollectionInstallReport.ReportMissingLinks(renderer, result.ManualOnlyItems, json: false);
+
+        await renderer.TextLine($"Failed to download ({result.FailedItems.Count}):");
+        await renderer.Table(
+            ["Name", "Reason"],
+            result.FailedItems.Select(item => new object[] { item.Name, CliErrors.Describe(item.Exception, fileSystem) }));
+        return CliErrors.RefusalExitCode;
     }
 
     [Verb("collection repair", "Makes each Nexus collection in the loadout hold exactly the mods of the revision it is on: removes old versions an update left behind and moves mods the revision doesn't list to My Mods")]

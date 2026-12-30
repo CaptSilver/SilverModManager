@@ -9,6 +9,7 @@ using SilverModManager.Abstractions.Library;
 using SilverModManager.Abstractions.Library.Installers;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Synchronizers;
+using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Abstractions.NexusModsLibrary;
 using SilverModManager.Abstractions.NexusModsLibrary.Models;
 using SilverModManager.MnemonicDB.Abstractions;
@@ -170,8 +171,14 @@ public class InstallCollectionJob : IJobDefinitionWithStart<InstallCollectionJob
             alreadyInstalled: skipCount,
             mods: Items.Select(item => (item.ArrayIndex, item.Name, AlreadyInstalled: !toInstall.Contains(item.ArrayIndex))));
 
-        var isFullyDownloaded = CollectionDownloader.IsFullyDownloaded(items, db: Connection.Db);
-        if (!isFullyDownloaded) throw new InvalidOperationException("The collection hasn't fully been downloaded!");
+        var missing = items
+            .Where(item => !CollectionDownloader.GetStatus(item, Connection.Db).IsDownloaded())
+            .Select(static item => item.Name)
+            .ToArray();
+        if (missing.Length > 0)
+            throw new LoadoutVerbRefusedException(
+                $"The collection cannot be installed because these items have not been downloaded: {string.Join(", ", missing)}.",
+                "Missing collection downloads");
 
         var root = await NexusModsLibrary.ParseCollectionJsonFile(SourceCollection, context.CancellationToken);
         var modsAndDownloads = GatherDownloads(items, root);
