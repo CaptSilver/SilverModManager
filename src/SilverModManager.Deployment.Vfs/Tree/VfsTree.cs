@@ -32,7 +32,9 @@ public sealed class VfsTree : IVfsOperations, IDisposable
     private readonly VfsCachePolicy _policy;
     private StagingDirectory? _staging;
     private DirectoryHandle? _ownedBacking;
+    private ulong _readOnlyBlocks;
     private readonly Dictionary<string, RelativePath> _whiteouts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RelativePath> _directoryWhiteouts = new(StringComparer.OrdinalIgnoreCase);
 
     // Every spelling Lookup was asked for, per directory and folded name. The kernel caches a
     // negative or positive entry per exact spelling, so a change has to drop all of them.
@@ -74,7 +76,7 @@ public sealed class VfsTree : IVfsOperations, IDisposable
     {
         // The tree opens the folder itself and closes it with the tree; an empty folder needs no handle.
         var handle = backing.Count == 0 ? null : DirectoryHandle.Open(backingRoot);
-        var tree = BuildCore(handle, backing, sources, staging, policy);
+        var tree = BuildCore(handle, backingRoot, backing, sources, staging, policy);
         tree._ownedBacking = handle;
         return tree;
     }
@@ -84,14 +86,19 @@ public sealed class VfsTree : IVfsOperations, IDisposable
     /// as long as the tree serves files, and closes it.
     /// </summary>
     public static VfsTree Build(DirectoryHandle backing, IReadOnlyList<BackingEntry> entries, IReadOnlyList<VfsFileSource> sources, StagingDirectory? staging, VfsCachePolicy policy)
-        => BuildCore(backing, entries, sources, staging, policy);
+        => BuildCore(backing, backing.Root, entries, sources, staging, policy);
 
     public static VfsTree Build(DirectoryHandle backing, IReadOnlyList<BackingEntry> entries, IReadOnlyList<VfsFileSource> sources, VfsCachePolicy policy)
-        => BuildCore(backing, entries, sources, null, policy);
+        => BuildCore(backing, backing.Root, entries, sources, null, policy);
 
-    private static VfsTree BuildCore(DirectoryHandle? backing, IReadOnlyList<BackingEntry> entries, IReadOnlyList<VfsFileSource> sources, StagingDirectory? staging, VfsCachePolicy policy)
+    private static VfsTree BuildCore(DirectoryHandle? backing, AbsolutePath backingRoot, IReadOnlyList<BackingEntry> entries, IReadOnlyList<VfsFileSource> sources, StagingDirectory? staging, VfsCachePolicy policy)
     {
-        var tree = new VfsTree(policy) { _staging = staging };
+        var tree = new VfsTree(policy)
+        {
+            _staging = staging,
+            // Read-only trees may be mounted over backingRoot itself, so sample its block count before mounting.
+            _readOnlyBlocks = staging is null ? QuerySpace(backingRoot, readOnly: true).Blocks : 0,
+        };
         foreach (var entry in entries)
         {
             if (backing is null) throw new ArgumentException("Backing entries need the directory they were scanned from.", nameof(entries));
@@ -112,14 +119,22 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             Insert(new VfsFileSource(whiteout, VfsSourceKind.Hidden, null, Size.Zero, FileIdentity.None));
         }
 
+        foreach (var whiteout in staging.ReadDirectoryWhiteouts())
+        {
+            _directoryWhiteouts[whiteout.ToString()] = whiteout;
+            Insert(new VfsFileSource(whiteout, VfsSourceKind.Hidden, null, Size.Zero, FileIdentity.None));
+        }
+
         foreach (var entry in staging.Scan())
         {
             if (entry.IsDirectory)
             {
                 var directory = _root;
+                var currentPath = "";
                 foreach (var segment in entry.Path.ToString().Split('/', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    directory = EnsureDirectory(directory, segment, lower: false);
+                    currentPath = currentPath.Length == 0 ? segment : $"{currentPath}/{segment}";
+                    directory = EnsureDirectory(directory, segment, lower: _directoryWhiteouts.ContainsKey(currentPath));
                     if (directory.DisplayName != segment) directory.StagedName ??= segment;
                 }
             }
@@ -206,7 +221,7 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             DisplayName = existing?.DisplayName ?? segments[^1],
             Source = source,
             Backing = scanned,
-            Shadows = source.FromStaging && existing is not null,
+            Shadows = source.FromStaging && (existing is not null || _whiteouts.ContainsKey(source.Path.ToString())),
         };
         directory.Children[leafKey] = file;
         _byIno[file.Ino] = file;
@@ -406,10 +421,47 @@ public sealed class VfsTree : IVfsOperations, IDisposable
 
     public VfsResult<VfsStatFs> StatFs()
     {
-        lock (_gate)
+        ulong files;
+        lock (_gate) files = (ulong)_byIno.Count;
+
+        var (blocks, blocksFree) = _staging is { } staging
+            ? QuerySpace(staging.Root, readOnly: false)
+            : (_readOnlyBlocks, 0UL);
+        return VfsResult<VfsStatFs>.Success(new VfsStatFs(DirectorySize, blocks, blocksFree, files));
+    }
+
+    private static (ulong Blocks, ulong BlocksFree) QuerySpace(AbsolutePath path, bool readOnly)
+    {
+        var probe = FindExistingDirectory(path);
+        if (probe is not { } directory) return (0, 0);
+
+        try
         {
-            return VfsResult<VfsStatFs>.Success(new VfsStatFs(DirectorySize, 0, 0, (ulong)_byIno.Count));
+            var drive = new DriveInfo(directory.ToString());
+            var totalBytes = (ulong)Math.Max(0L, drive.TotalSize);
+            var blocks = totalBytes / DirectorySize;
+            if (readOnly) return (blocks, 0);
+
+            var freeBytes = (ulong)Math.Max(0L, drive.AvailableFreeSpace);
+            return (blocks, Math.Min(freeBytes / DirectorySize, blocks));
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return (0, 0);
+        }
+    }
+
+    private static AbsolutePath? FindExistingDirectory(AbsolutePath path)
+    {
+        if (path == default) return null;
+        var probe = path;
+        while (!probe.DirectoryExists())
+        {
+            var parent = probe.Parent;
+            if (parent == probe) return null;
+            probe = parent;
+        }
+        return probe;
     }
 
     public VfsResult<int> Write(VfsOpenFile file, ulong offset, ReadOnlySpan<byte> data)
@@ -487,7 +539,19 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             {
                 real.Parent.CreateDirectory();
                 var handle = File.OpenHandle(real.ToString(), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-                File.SetUnixFileMode(real.ToString(), (UnixFileMode)(mode & 0xFFF));
+                bool shadows;
+                try
+                {
+                    File.SetUnixFileMode(real.ToString(), (UnixFileMode)(mode & 0xFFF));
+                    shadows = RemoveWhiteout(_staging, relative);
+                    RemoveDirectoryWhiteout(_staging, relative);
+                }
+                catch
+                {
+                    handle.Dispose();
+                    if (real.FileExists) File.Delete(real.ToString());
+                    throw;
+                }
 
                 var file = new VfsFile
                 {
@@ -495,6 +559,7 @@ public sealed class VfsTree : IVfsOperations, IDisposable
                     ParentIno = directory.Ino,
                     DisplayName = name,
                     Source = new VfsFileSource(relative, VfsSourceKind.Staged, real, Size.Zero, FileIdentity.None, FromStaging: true),
+                    Shadows = shadows,
                 };
                 directory.Children[key] = file;
                 _byIno[file.Ino] = file;
@@ -519,10 +584,16 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             var key = new VfsNameKey(name);
             if (directory.Children.ContainsKey(key)) return VfsResult<VfsEntry>.Failure(Errno.EEXIST);
 
-            try { _staging.PathFor(StagedPathOf(directory, name)).CreateDirectory(); }
+            var relative = PathOf(directory, name);
+            bool lower;
+            try
+            {
+                _staging.PathFor(StagedPathOf(directory, name)).CreateDirectory();
+                lower = RemoveDirectoryWhiteout(_staging, relative);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return VfsResult<VfsEntry>.Failure(ErrnoOf(ex)); }
 
-            var created = NewDirectory(_inodes.GetOrAdd(directory.Ino, key), directory.Ino, name, lower: false);
+            var created = NewDirectory(_inodes.GetOrAdd(directory.Ino, key), directory.Ino, name, lower: lower);
             directory.Children[key] = created;
             _byIno[created.Ino] = created;
             InvalidateName(directory.Ino, name);
@@ -571,7 +642,7 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             var relative = PathOf(node);
             try
             {
-                if (removed.Lower) AddWhiteout(_staging, relative);
+                if (removed.Lower) AddDirectoryWhiteout(_staging, relative);
                 var staged = _staging.PathFor(StagedPathOf(node));
                 if (staged.DirectoryExists()) Directory.Delete(staged.ToString());
             }
@@ -609,7 +680,8 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             var fromKey = new VfsNameKey(node.DisplayName);
             var toKey = new VfsNameKey(newName);
             toDirectory.Children.TryGetValue(toKey, out var target);
-            if (target == node) target = null;
+            var sameNode = target == node;
+            if (sameNode) target = null;
 
             var movedDirectory = node as VfsDirectory;
             var movedFile = node as VfsFile;
@@ -650,30 +722,47 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             }
             // Into the parent's staged spelling, where Create would have put it.
             var to = _staging.PathFor(StagedPathOf(toDirectory, newName));
-            var needsWhiteout = movedFile is { Shadows: true };
-            var shadowsAfter = target switch
-            {
-                null => false,
-                VfsFile file => !file.Source.FromStaging || file.Shadows,
-                _ => true,
-            };
+            var needsWhiteout = !sameNode && movedFile is { Shadows: true };
+            var hadDestFileWhiteout = movedFile is not null && _whiteouts.ContainsKey(newPath.ToString());
+            var hadDestDirWhiteout = _directoryWhiteouts.ContainsKey(newPath.ToString());
+            var shadowsAfter = sameNode
+                ? movedFile is { Shadows: true } || hadDestFileWhiteout
+                : target switch
+                {
+                    null => hadDestFileWhiteout,
+                    VfsFile file => !file.Source.FromStaging || file.Shadows || hadDestFileWhiteout,
+                    _ => true,
+                };
             try
             {
                 // Written first, as Unlink does: staged files go over whiteouts when the tree is rebuilt,
                 // so if the move then fails the old name still shows its staged copy.
                 if (needsWhiteout) AddWhiteout(_staging, oldPath);
                 to.Parent.CreateDirectory();
-                if (movedFile is null)
+                if (!string.Equals(from.ToString(), to.ToString(), StringComparison.Ordinal))
                 {
-                    if (to.DirectoryExists()) Directory.Delete(to.ToString());
-                    Directory.Move(from.ToString(), to.ToString());
-                }
-                else
-                {
-                    File.Move(from.ToString(), to.ToString(), overwrite: true);
+                    if (movedFile is null)
+                    {
+                        if (to.DirectoryExists()) Directory.Delete(to.ToString());
+                        Directory.Move(from.ToString(), to.ToString());
+                    }
+                    else
+                    {
+                        File.Move(from.ToString(), to.ToString(), overwrite: true);
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return VfsResult.Failure(ErrnoOf(ex)); }
+
+            try
+            {
+                if (movedFile is not null) RemoveWhiteout(_staging, newPath);
+                RemoveDirectoryWhiteout(_staging, newPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.LogWarning(ex, "Could not clear whiteout for renamed path {Path}", newPath);
+            }
 
             if (target is not null)
             {
@@ -681,6 +770,10 @@ public sealed class VfsTree : IVfsOperations, IDisposable
                 toDirectory.Children.Remove(toKey);
                 // The emptied lower directory is still there underneath, so removing this one later must whiteout it.
                 if (target is VfsDirectory) node.Lower = target.Lower;
+            }
+            else if (movedDirectory is not null && hadDestDirWhiteout)
+            {
+                node.Lower = true;
             }
             fromDirectory.Children.Remove(fromKey);
             var moved = _inodes.Move(fromDirectory.Ino, fromKey, toDirectory.Ino, toKey);
@@ -801,26 +894,74 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             switch (child)
             {
                 case VfsDirectory subdirectory:
+                    var subdirectoryPath = PathOf(subdirectory);
+                    try
+                    {
+                        if (RemoveDirectoryWhiteout(staging, subdirectoryPath)) subdirectory.Lower = true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Logger.LogWarning(ex, "Could not clear directory whiteout for relocated path {Path}", subdirectoryPath);
+                    }
                     Relocate(subdirectory, staging);
                     break;
                 case VfsFile file:
-                    file.Source = file.Source with { Path = PathOf(file), RealPath = staging.PathFor(StagedPathOf(file)) };
+                    var filePath = PathOf(file);
+                    try
+                    {
+                        if (RemoveWhiteout(staging, filePath)) file.Shadows = true;
+                        RemoveDirectoryWhiteout(staging, filePath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Logger.LogWarning(ex, "Could not clear whiteout for relocated path {Path}", filePath);
+                    }
+                    file.Source = file.Source with { Path = filePath, RealPath = staging.PathFor(StagedPathOf(file)) };
                     break;
             }
         }
     }
 
     // Callers hold the lock.
-    private void AddWhiteout(StagingDirectory staging, RelativePath path)
+    private void AddWhiteout(StagingDirectory staging, RelativePath path) =>
+        AddTrackedWhiteout(_whiteouts, path, staging.WriteWhiteouts);
+
+    // Callers hold the lock.
+    private bool RemoveWhiteout(StagingDirectory staging, RelativePath path) =>
+        RemoveTrackedWhiteout(_whiteouts, path, staging.WriteWhiteouts);
+
+    // Callers hold the lock.
+    private void AddDirectoryWhiteout(StagingDirectory staging, RelativePath path) =>
+        AddTrackedWhiteout(_directoryWhiteouts, path, staging.WriteDirectoryWhiteouts);
+
+    // Callers hold the lock.
+    private bool RemoveDirectoryWhiteout(StagingDirectory staging, RelativePath path) =>
+        RemoveTrackedWhiteout(_directoryWhiteouts, path, staging.WriteDirectoryWhiteouts);
+
+    private static void AddTrackedWhiteout(Dictionary<string, RelativePath> tracked, RelativePath path, Action<IEnumerable<RelativePath>> persist)
     {
-        if (_whiteouts.ContainsKey(path.ToString())) return;
-        _whiteouts[path.ToString()] = path;
-        try { staging.WriteWhiteouts(_whiteouts.Values); }
+        var key = path.ToString();
+        if (tracked.ContainsKey(key)) return;
+        tracked[key] = path;
+        try { persist(tracked.Values); }
         catch
         {
-            _whiteouts.Remove(path.ToString());
+            tracked.Remove(key);
             throw;
         }
+    }
+
+    private static bool RemoveTrackedWhiteout(Dictionary<string, RelativePath> tracked, RelativePath path, Action<IEnumerable<RelativePath>> persist)
+    {
+        var key = path.ToString();
+        if (!tracked.Remove(key, out var previous)) return false;
+        try { persist(tracked.Values); }
+        catch
+        {
+            tracked[key] = previous;
+            throw;
+        }
+        return true;
     }
 
     // A backing file is read through its descriptor; anything else by path.

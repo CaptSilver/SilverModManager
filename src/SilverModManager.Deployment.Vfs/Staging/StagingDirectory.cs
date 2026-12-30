@@ -15,6 +15,7 @@ namespace SilverModManager.Deployment.Vfs;
 public sealed class StagingDirectory
 {
     private const string WhiteoutSuffix = ".whiteouts";
+    private const string DirectoryWhiteoutSuffix = ".dir-whiteouts";
     private const string JournalSuffix = ".promotion.json";
     private const string RecoverySuffix = ".recovery";
 
@@ -27,6 +28,7 @@ public sealed class StagingDirectory
         JournalFile = stagingLocation.Combine(name + JournalSuffix);
         RecoveryRoot = stagingLocation.Combine(name + RecoverySuffix);
         WhiteoutFile = stagingLocation.Combine(name + WhiteoutSuffix);
+        DirectoryWhiteoutFile = stagingLocation.Combine(name + DirectoryWhiteoutSuffix);
         TempDirectory = stagingLocation.Combine(name + ".tmp");
     }
 
@@ -51,6 +53,9 @@ public sealed class StagingDirectory
     /// <summary>One mount-relative path per line, sorted ordinally.</summary>
     public AbsolutePath WhiteoutFile { get; }
 
+    /// <summary>Emptied lower directories removed during the mount, one mount-relative path per line, sorted ordinally.</summary>
+    public AbsolutePath DirectoryWhiteoutFile { get; }
+
     // Copies are built here and renamed into place, so a scan of Root never sees a half-written file.
     // A sibling of Root so the rename stays on one filesystem.
     private AbsolutePath TempDirectory { get; }
@@ -66,27 +71,44 @@ public sealed class StagingDirectory
         return TempDirectory.Combine(Guid.NewGuid().ToString("N"));
     }
 
-    public IReadOnlyList<RelativePath> ReadWhiteouts()
-    {
-        if (!WhiteoutFile.FileExists) return [];
-        return File.ReadAllLines(WhiteoutFile.ToString())
-            .Where(line => line.Length > 0)
-            .Select(line => RelativePath.FromUnsanitizedInput(line))
-            .ToArray();
-    }
+    public IReadOnlyList<RelativePath> ReadWhiteouts() => ReadPathList(WhiteoutFile);
 
     /// <summary>
     /// Replaces the list. It is written next to the old one and renamed over it, so a crash leaves
     /// one complete list or the other.
     /// </summary>
-    public void WriteWhiteouts(IEnumerable<RelativePath> paths)
+    public void WriteWhiteouts(IEnumerable<RelativePath> paths) => WritePathList(WhiteoutFile, paths);
+
+    public IReadOnlyList<RelativePath> ReadDirectoryWhiteouts() => ReadPathList(DirectoryWhiteoutFile);
+
+    /// <summary>
+    /// Replaces the directory whiteout list atomically. Directory whiteouts hide emptied lower
+    /// directories across remounts without entering promotion as file deletions.
+    /// </summary>
+    public void WriteDirectoryWhiteouts(IEnumerable<RelativePath> paths) => WritePathList(DirectoryWhiteoutFile, paths);
+
+    private static IReadOnlyList<RelativePath> ReadPathList(AbsolutePath file)
+    {
+        if (!file.FileExists) return [];
+        return File.ReadAllLines(file.ToString())
+            .Where(line => line.Length > 0)
+            .Select(line => RelativePath.FromUnsanitizedInput(line))
+            .ToArray();
+    }
+
+    private static void WritePathList(AbsolutePath file, IEnumerable<RelativePath> paths)
     {
         var lines = paths.Select(p => p.ToString()).Order(StringComparer.Ordinal).ToArray();
-        WhiteoutFile.Parent.CreateDirectory();
+        if (lines.Length == 0)
+        {
+            if (file.FileExists) file.Delete();
+            return;
+        }
 
-        var temp = WhiteoutFile.Parent.Combine(WhiteoutFile.FileName + ".tmp");
+        file.Parent.CreateDirectory();
+        var temp = file.Parent.Combine(file.FileName + ".tmp");
         File.WriteAllLines(temp.ToString(), lines);
-        File.Move(temp.ToString(), WhiteoutFile.ToString(), overwrite: true);
+        File.Move(temp.ToString(), file.ToString(), overwrite: true);
     }
 
     /// <summary>Every file and directory staged so far, parents before their children.</summary>
@@ -117,13 +139,14 @@ public sealed class StagingDirectory
     }
 
     /// <summary>
-    /// Forgets everything the game wrote: the staged files, the whiteout list and any unfinished copies.
+    /// Forgets everything the game wrote: the staged files, the whiteout lists and any unfinished copies.
     /// </summary>
     public void Clear()
     {
         if (Root.DirectoryExists()) Root.DeleteDirectory(recursive: true);
         if (TempDirectory.DirectoryExists()) TempDirectory.DeleteDirectory(recursive: true);
         if (WhiteoutFile.FileExists) WhiteoutFile.Delete();
+        if (DirectoryWhiteoutFile.FileExists) DirectoryWhiteoutFile.Delete();
     }
 }
 

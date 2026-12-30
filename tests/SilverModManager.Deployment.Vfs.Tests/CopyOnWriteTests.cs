@@ -521,6 +521,17 @@ public class CopyOnWriteTests : IDisposable
     }
 
     [Fact]
+    public void ClearRemovesDirectoryWhiteoutList()
+    {
+        _staging.WriteDirectoryWhiteouts([RelativePath.FromUnsanitizedInput("Data/Empty")]);
+
+        _staging.Clear();
+
+        _staging.DirectoryWhiteoutFile.FileExists.Should().BeFalse();
+        _staging.ReadDirectoryWhiteouts().Should().BeEmpty();
+    }
+
+    [Fact]
     public void WhiteoutsAreWrittenSortedOrdinallyOnePerLine()
     {
         _staging.WriteWhiteouts([RelativePath.FromUnsanitizedInput("b/x"), RelativePath.FromUnsanitizedInput("B/a"), RelativePath.FromUnsanitizedInput("a")]);
@@ -544,5 +555,125 @@ public class CopyOnWriteTests : IDisposable
 
         StagedText("Data/vanilla.txt").Should().Be("Vanilla", "the copy holds the original bytes with the write on top");
         File.ReadAllText(_directory.Combine("renamed/Data/vanilla.txt").ToString()).Should().Be("vanilla");
+    }
+
+    [Fact]
+    public async Task DeletingThenRecreatingABackingFileClearsTheWhiteoutAndStillShadows()
+    {
+        WriteBacking("Data/vanilla.txt", "vanilla");
+        var kernel = await Mount();
+
+        kernel.Delete("Data/vanilla.txt").Ok.Should().BeTrue();
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().Equal("Data/vanilla.txt");
+
+        var created = kernel.Create("Data/VANILLA.TXT", 0x1A4, VfsOpenFlags.Write).Value;
+        kernel.Write(created.File, 0, Bytes("recreated"));
+        kernel.Release(created.File);
+
+        _staging.ReadWhiteouts().Should().BeEmpty("recreating the deleted name clears its whiteout");
+        ReadAll(kernel, "Data/vanilla.txt").Should().Be("recreated");
+
+        // Deleting again in the same mount must re-add the whiteout because the recreated file still shadows backing.
+        kernel.Delete("Data/VANILLA.TXT").Ok.Should().BeTrue();
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().ContainSingle(p => p.Equals("Data/vanilla.txt", StringComparison.OrdinalIgnoreCase));
+        (await Mount()).Resolve("Data/vanilla.txt").Error.Should().Be(Errno.ENOENT);
+    }
+
+    [Fact]
+    public async Task RenamingIntoADeletedBackingPathClearsTheWhiteoutAndStillShadows()
+    {
+        WriteBacking("Data/vanilla.txt", "vanilla");
+        var kernel = await Mount();
+
+        kernel.Delete("Data/vanilla.txt").Ok.Should().BeTrue();
+        var tmp = kernel.Create("Data/tmp.txt", 0x1A4, VfsOpenFlags.Write).Value;
+        kernel.Write(tmp.File, 0, Bytes("replacement"));
+        kernel.Release(tmp.File);
+
+        kernel.Rename("Data/tmp.txt", "Data/VANILLA.TXT").Ok.Should().BeTrue();
+
+        _staging.ReadWhiteouts().Should().BeEmpty("renaming into a deleted name clears its whiteout");
+        ReadAll(kernel, "Data/vanilla.txt").Should().Be("replacement");
+
+        kernel.Delete("Data/VANILLA.TXT").Ok.Should().BeTrue();
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().ContainSingle(p => p.Equals("Data/vanilla.txt", StringComparison.OrdinalIgnoreCase));
+        (await Mount()).Resolve("Data/vanilla.txt").Error.Should().Be(Errno.ENOENT);
+    }
+
+    [Fact]
+    public async Task CaseOnlyRenameOfABackingFileWritesNoWhiteoutAndPreservesShadows()
+    {
+        WriteBacking("Data/foo.ini", "original");
+        var kernel = await Mount();
+
+        kernel.Rename("Data/foo.ini", "Data/Foo.ini").Ok.Should().BeTrue();
+
+        ReadAll(kernel, "Data/Foo.ini").Should().Be("original");
+        kernel.List("Data").Value!.Select(e => e.Name).Should().Equal("Foo.ini");
+        _staging.ReadWhiteouts().Should().BeEmpty("a case-only rename stays at the same case-insensitive path");
+
+        // Deleting after a case-only rename must still whiteout the lower file underneath.
+        kernel.Delete("Data/Foo.ini").Ok.Should().BeTrue();
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().ContainSingle(p => p.Equals("Data/foo.ini", StringComparison.OrdinalIgnoreCase));
+        (await Mount()).Resolve("Data/foo.ini").Error.Should().Be(Errno.ENOENT);
+    }
+
+    [Fact]
+    public async Task RemovingAnEmptiedBackingDirectoryDoesNotAddAFileWhiteout()
+    {
+        WriteBacking("Data/Sub/vanilla.txt", "vanilla");
+        var kernel = await Mount();
+        kernel.Delete("Data/Sub/vanilla.txt").Ok.Should().BeTrue();
+
+        kernel.Delete("Data/Sub").Ok.Should().BeTrue();
+
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().Equal(["Data/Sub/vanilla.txt"], "directory removals stay out of the file whiteout list");
+        _staging.ReadDirectoryWhiteouts().Select(p => p.ToString()).Should().Equal(["Data/Sub"]);
+        (await Mount()).Resolve("Data/Sub").Error.Should().Be(Errno.ENOENT);
+    }
+
+    [Fact]
+    public async Task RecreatingARemovedBackingDirectoryClearsItsDirectoryWhiteoutAndKeepsLower()
+    {
+        WriteBacking("Data/Sub/vanilla.txt", "vanilla");
+        var first = await Mount();
+        first.Delete("Data/Sub/vanilla.txt").Ok.Should().BeTrue();
+        first.Delete("Data/Sub").Ok.Should().BeTrue();
+        _staging.ReadDirectoryWhiteouts().Select(p => p.ToString()).Should().Equal(["Data/Sub"]);
+
+        first.MkDir("Data/SUB", 0x1ED).Ok.Should().BeTrue();
+
+        _staging.ReadDirectoryWhiteouts().Should().BeEmpty("recreating the directory clears its directory whiteout");
+        _staging.ReadWhiteouts().Select(p => p.ToString()).Should().Equal(["Data/Sub/vanilla.txt"]);
+        var second = await Mount();
+        second.Resolve("Data/Sub").Ok.Should().BeTrue("recreating the directory clears its directory whiteout");
+        second.Resolve("Data/Sub/vanilla.txt").Error.Should().Be(Errno.ENOENT);
+
+        // Removing again in the same mount must re-hide it across a remount.
+        first.Delete("Data/SUB").Ok.Should().BeTrue();
+        _staging.ReadDirectoryWhiteouts().Select(p => p.ToString()).Should().ContainSingle(p => p.Equals("Data/Sub", StringComparison.OrdinalIgnoreCase));
+        (await Mount()).Resolve("Data/Sub").Error.Should().Be(Errno.ENOENT);
+    }
+
+    [Fact]
+    public async Task RenamingAStagedDirectoryOverARemovedBackingDirectoryClearsChildWhiteouts()
+    {
+        WriteBacking("Data/Sub/vanilla.txt", "vanilla");
+        var first = await Mount();
+        first.Delete("Data/Sub/vanilla.txt").Ok.Should().BeTrue();
+        first.Delete("Data/Sub").Ok.Should().BeTrue();
+        first.MkDir("Data/New", 0x1ED).Ok.Should().BeTrue();
+        var created = first.Create("Data/New/vanilla.txt", 0x1A4, VfsOpenFlags.Write).Value;
+        first.Write(created.File, 0, Bytes("moved"));
+        first.Release(created.File);
+
+        first.Rename("Data/New", "Data/Sub").Ok.Should().BeTrue();
+
+        _staging.ReadWhiteouts().Should().BeEmpty("the relocated child replaced the deleted backing path");
+        var second = await Mount();
+        ReadAll(second, "Data/Sub/vanilla.txt").Should().Be("moved");
+        second.Delete("Data/Sub/vanilla.txt").Ok.Should().BeTrue();
+        second.Delete("Data/Sub").Ok.Should().BeTrue();
+        (await Mount()).Resolve("Data/Sub").Error.Should().Be(Errno.ENOENT);
     }
 }

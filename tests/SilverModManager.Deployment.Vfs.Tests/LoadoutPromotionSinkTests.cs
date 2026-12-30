@@ -5,6 +5,7 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Deployment.Vfs.Testing;
 using SilverModManager.Games.TestFramework;
 using NexusMods.Hashing.xxHash3;
 using NexusMods.Paths;
@@ -192,6 +193,247 @@ public class LoadoutPromotionSinkTests(ITestOutputHelper helper) : AStubbedGameI
         row.TryGetAsDeletedFile(out _).Should().BeFalse();
         row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
         file.Hash.Should().Be(HashOf("replacement"));
+    }
+
+    private AbsolutePath GameRootPath =>
+        GameInstallation.Locations.ToAbsolutePath(new GamePath(LocationId.Game, RelativePath.Empty));
+
+    private async Task<(FakeFuseKernel Kernel, VfsTree Tree)> MountGameTree(StagingDirectory staging, params VfsFileSource[] sources)
+    {
+        var gameRoot = GameRootPath;
+        var backing = new BackingScanner().Scan(gameRoot);
+        var tree = VfsTree.Build(gameRoot, backing, sources, staging, VfsCachePolicy.Default);
+        var kernel = new FakeFuseKernel();
+        await kernel.Mount(tree, FuseMountOptions.Default(_directory), CancellationToken.None);
+        return (kernel, tree);
+    }
+
+    private VfsFileSource LooseSource(string path, string text)
+    {
+        var file = _directory.Combine("loose").Combine(Guid.NewGuid().ToString("N"));
+        file.Parent.CreateDirectory();
+        var bytes = Encoding.UTF8.GetBytes(text);
+        File.WriteAllBytes(file.ToString(), bytes);
+        return new VfsFileSource(
+            RelativePath.FromUnsanitizedInput(path),
+            VfsSourceKind.Staged,
+            file,
+            Size.From((ulong)bytes.Length),
+            FileIdentity.XxHash3(HashOf(text)));
+    }
+
+    [Fact]
+    public async Task DeleteThenCreateThroughVfsTreePromotesFileWithoutDelete_WhenNotInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        var (kernel, tree) = await MountGameTree(staging);
+        using (tree)
+        {
+            kernel.Delete("Data/image.dds").Ok.Should().BeTrue();
+            var created = kernel.Create("Data/image.dds", 0x1A4, VfsOpenFlags.Write).Value;
+            kernel.Write(created.File, 0, Encoding.UTF8.GetBytes("recreated")).Ok.Should().BeTrue();
+            kernel.Release(created.File);
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("recreated"));
+    }
+
+    [Fact]
+    public async Task DeleteThenCreateThroughVfsTreeUpdatesOverridesWithoutRetracting_WhenAlreadyInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        Stage(staging, "Data/image.dds", "override v1");
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var (kernel, tree) = await MountGameTree(staging, LooseSource("Data/image.dds", "override v1"));
+        using (tree)
+        {
+            kernel.Delete("Data/image.dds").Ok.Should().BeTrue();
+            var created = kernel.Create("Data/image.dds", 0x1A4, VfsOpenFlags.Write).Value;
+            kernel.Write(created.File, 0, Encoding.UTF8.GetBytes("override v2")).Ok.Should().BeTrue();
+            kernel.Release(created.File);
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("override v2"));
+    }
+
+    [Fact]
+    public async Task DeleteThenRenameThroughVfsTreePromotesFileWithoutDelete_WhenNotInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        var (kernel, tree) = await MountGameTree(staging);
+        using (tree)
+        {
+            kernel.Delete("Data/image.dds").Ok.Should().BeTrue();
+            var tmp = kernel.Create("Data/tmp.dds", 0x1A4, VfsOpenFlags.Write).Value;
+            kernel.Write(tmp.File, 0, Encoding.UTF8.GetBytes("renamed in")).Ok.Should().BeTrue();
+            kernel.Release(tmp.File);
+            kernel.Rename("Data/tmp.dds", "Data/IMAGE.DDS").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("renamed in"));
+    }
+
+    [Fact]
+    public async Task DeleteThenRenameThroughVfsTreeUpdatesOverridesWithoutRetracting_WhenAlreadyInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        Stage(staging, "Data/image.dds", "override v1");
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var (kernel, tree) = await MountGameTree(staging, LooseSource("Data/image.dds", "override v1"));
+        using (tree)
+        {
+            kernel.Delete("Data/image.dds").Ok.Should().BeTrue();
+            var tmp = kernel.Create("Data/tmp.dds", 0x1A4, VfsOpenFlags.Write).Value;
+            kernel.Write(tmp.File, 0, Encoding.UTF8.GetBytes("renamed v2")).Ok.Should().BeTrue();
+            kernel.Release(tmp.File);
+            kernel.Rename("Data/tmp.dds", "Data/IMAGE.DDS").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("renamed v2"));
+    }
+
+    [Fact]
+    public async Task CaseOnlyRenameThroughVfsTreePromotesFileWithoutDelete_WhenNotInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        var (kernel, tree) = await MountGameTree(staging);
+        using (tree)
+        {
+            kernel.Rename("Data/image.dds", "Data/Image.dds").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("vanilla image"));
+    }
+
+    [Fact]
+    public async Task CaseOnlyRenameThroughVfsTreeUpdatesOverridesWithoutRetracting_WhenAlreadyInOverrides()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+        Stage(staging, "Data/image.dds", "override v1");
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var (kernel, tree) = await MountGameTree(staging, LooseSource("Data/image.dds", "override v1"));
+        using (tree)
+        {
+            kernel.Rename("Data/image.dds", "Data/Image.dds").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeFalse();
+        row.TryGetAsLoadoutFile(out var file).Should().BeTrue();
+        file.Hash.Should().Be(HashOf("override v1"));
+    }
+
+    [Fact]
+    public async Task RmDirOfEmptiedLowerDirectoryCreatesNoDeletedFileRowForDirectory()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var emptyDir = GameRootPath.Combine("Data/EmptyDir");
+        emptyDir.CreateDirectory();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+
+        var (kernel, tree) = await MountGameTree(staging);
+        using (tree)
+        {
+            kernel.Delete("Data/EmptyDir").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.NothingToDo);
+        OverridesChildren(loadout.LoadoutId).Should().BeEmpty("removing an empty lower directory must not emit a DeletedFile row");
+    }
+
+    [Fact]
+    public async Task RmDirOfEmptiedLowerDirectoryAfterUnlinkOnlyCreatesDeletedFileForTheFile()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var promoter = NewPromoter(loadout.LoadoutId, out var staging);
+
+        var (kernel, tree) = await MountGameTree(staging);
+        using (tree)
+        {
+            kernel.Delete("Data/image.dds").Ok.Should().BeTrue();
+            kernel.Delete("Data").Ok.Should().BeTrue();
+        }
+
+        (await promoter.Promote(loadout.LoadoutId)).Status.Should().Be(PromotionStatus.Promoted);
+
+        var row = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        ((GamePath)row.TargetPath).Should().Be(Vanilla);
+        row.TryGetAsDeletedFile(out _).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task RecordDropsWhiteoutMatchingPromotedFileInSameBatch()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var sink = new LoadoutPromotionSink(FileStore, Connection);
+        var root = new GamePath(LocationId.Game, RelativePath.Empty);
+        var first = new PromotedFile(RelativePath.FromUnsanitizedInput("Data/Image.dds"), FileIdentity.XxHash3(HashOf("v1")), Size.From(2));
+        var second = new PromotedFile(RelativePath.FromUnsanitizedInput("Data/IMAGE.DDS"), FileIdentity.XxHash3(HashOf("v2")), Size.From(2));
+
+        // Not yet in Overrides: must create only the file row, not both a file and a DeletedFile.
+        await sink.Record(loadout.LoadoutId, root, [first], [RelativePath.FromUnsanitizedInput("data/image.dds")]);
+
+        var afterFirst = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        afterFirst.TryGetAsLoadoutFile(out var firstFile).Should().BeTrue();
+        firstFile.Hash.Should().Be(HashOf("v1"));
+
+        // Already in Overrides: must update the file row without retracting it.
+        await sink.Record(loadout.LoadoutId, root, [second], [RelativePath.FromUnsanitizedInput("data/image.dds")]);
+
+        var afterSecond = OverridesChildren(loadout.LoadoutId).Should().ContainSingle().Subject;
+        afterSecond.TryGetAsLoadoutFile(out var secondFile).Should().BeTrue();
+        secondFile.Hash.Should().Be(HashOf("v2"));
     }
 
     public void Dispose()

@@ -54,6 +54,7 @@ public sealed class LoadoutPromotionSink : IPromotionSink
         if (!loadout.IsValid()) throw new InvalidOperationException($"Loadout {loadoutId} does not exist, so staged files cannot be recorded in it");
 
         var synchronizer = (ALoadoutSynchronizer)loadout.InstallationInstance.GetGame().Synchronizer;
+        var promotedPaths = new HashSet<string>(files.Select(f => f.Path.ToString()), StringComparer.OrdinalIgnoreCase);
 
         using var tx = _connection.BeginTransaction();
         var overrides = synchronizer.GetOrCreateOverridesGroup(tx, loadout);
@@ -74,7 +75,10 @@ public sealed class LoadoutPromotionSink : IPromotionSink
             OverridesGroupItems.UpsertFile(tx, loadout, overrides, path, file.Identity, file.Size);
         }
         foreach (var path in deleted)
+        {
+            if (promotedPaths.Contains(path.ToString())) continue;
             OverridesGroupItems.AddReifiedDelete(tx, loadout, overrides, root / path);
+        }
         await tx.Commit();
     }
 }

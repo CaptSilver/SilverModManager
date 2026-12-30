@@ -55,7 +55,10 @@ public sealed class StagingPromoter
             throw new InvalidOperationException($"An earlier promotion was interrupted and left {_staging.JournalFile}; call Recover before promoting again");
 
         var files = _staging.Scan().Where(e => !e.IsDirectory).ToList();
-        var whiteouts = _staging.ReadWhiteouts();
+        var promotedPaths = new HashSet<string>(files.Select(f => f.Path.ToString()), StringComparer.OrdinalIgnoreCase);
+        var whiteouts = _staging.ReadWhiteouts()
+            .Where(w => !promotedPaths.Contains(w.ToString()))
+            .ToList();
         if (files.Count == 0 && whiteouts.Count == 0) return PromotionResult.NothingToDo;
 
         var report = StagingReport.Build(_staging);
@@ -138,12 +141,18 @@ public sealed class StagingPromoter
             var changed = await FindChanged(files, token);
             if (changed.Count > 0) return Block(journal, paths, changed);
 
+            var promotedPaths = new HashSet<string>(files.Select(f => f.Path.ToString()), StringComparer.OrdinalIgnoreCase);
+            var whiteouts = journal.Entries
+                .Where(e => e.Kind == JournalEntryKind.Whiteout && !promotedPaths.Contains(e.Path.ToString()))
+                .Select(e => e.Path)
+                .ToList();
+
             await _sink.Backup(files.Select(f => (f.Identity, f.Size, (IStreamFactory)new NativeFileStreamFactory(_staging.PathFor(f.Path)))).ToList(), token);
             await _sink.Record(
                 journal.Target,
                 journal.Root,
                 files.Select(f => new PromotedFile(f.Path, f.Identity, f.Size)).ToList(),
-                journal.Entries.Where(e => e.Kind == JournalEntryKind.Whiteout).Select(e => e.Path).ToList(),
+                whiteouts,
                 token);
 
             // Past this point the loadout has the changes and the staged files may already be

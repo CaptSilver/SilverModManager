@@ -295,6 +295,49 @@ public class PromotionTests : IDisposable
         await act.Should().ThrowAsync<InvalidDataException>();
     }
 
+    [Fact]
+    public async Task PromoteDropsWhiteoutsMatchingPromotedFilesCaseInsensitively()
+    {
+        Stage("Data/Foo.ini", "recreated");
+        _staging.WriteWhiteouts([
+            RelativePath.FromUnsanitizedInput("data/foo.ini"),
+            RelativePath.FromUnsanitizedInput("Data/gone.txt"),
+        ]);
+        string? journalText = null;
+        _sink.OnBackup = () => journalText = File.ReadAllText(_staging.JournalFile.ToString());
+
+        var result = await NewPromoter().Promote(Target);
+
+        result.Status.Should().Be(PromotionStatus.Promoted);
+        var record = _sink.Records.Should().ContainSingle().Subject;
+        record.Files.Select(f => f.Path.ToString()).Should().Equal("Data/Foo.ini");
+        record.Deleted.Select(d => d.ToString()).Should().Equal("Data/gone.txt");
+        var journal = JsonNode.Parse(journalText!)!;
+        var whiteouts = journal["entries"]!.AsArray()
+            .Where(e => (string)e!["kind"]! == "whiteout")
+            .Select(e => (string)e!["path"]!)
+            .ToArray();
+        whiteouts.Should().Equal("Data/gone.txt");
+    }
+
+    [Fact]
+    public async Task RecoverDropsWhiteoutsMatchingPromotedFilesInExistingJournal()
+    {
+        Stage("Data/Foo.ini", "recreated");
+        new PromotionJournal(Installation, Target, GameRoot, [
+            new JournalEntry(RelativePath.FromUnsanitizedInput("Data/Foo.ini"), JournalEntryKind.File, Size.From(9), IdentityOf("recreated"), 0x1a4),
+            new JournalEntry(RelativePath.FromUnsanitizedInput("data/foo.ini"), JournalEntryKind.Whiteout, Size.Zero, FileIdentity.None, 0),
+            new JournalEntry(RelativePath.FromUnsanitizedInput("Data/gone.txt"), JournalEntryKind.Whiteout, Size.Zero, FileIdentity.None, 0),
+        ]).Write(_staging.JournalFile);
+
+        var result = await NewPromoter().Recover();
+
+        result.Status.Should().Be(PromotionStatus.Recovered);
+        var record = _sink.Records.Should().ContainSingle().Subject;
+        record.Files.Select(f => f.Path.ToString()).Should().Equal("Data/Foo.ini");
+        record.Deleted.Select(d => d.ToString()).Should().Equal("Data/gone.txt");
+    }
+
     private sealed class RewritingHasher(AbsolutePath file, string newText) : IFileHasher
     {
         private readonly XxHash3FileHasher _real = new();
