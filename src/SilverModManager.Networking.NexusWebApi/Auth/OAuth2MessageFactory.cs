@@ -16,6 +16,7 @@ public class OAuth2MessageFactory : BaseHttpMessageFactory, IAuthenticatingMessa
     private readonly OAuth _auth;
     private readonly NexusCredentialCache _cache;
     private readonly SecretStoreOptions _options;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     /// <summary>
     /// Constructor.
@@ -54,27 +55,41 @@ public class OAuth2MessageFactory : BaseHttpMessageFactory, IAuthenticatingMessa
             return null;
         }
 
-        // Another process (the app next to a game launch) may have refreshed it already, and its refresh
-        // token is the live one.
-        token = await _cache.ReloadTokenAsync(cancellationToken);
-        if (token is null) return null;
-        if (!token.HasExpired) return token.AccessToken;
-
-        _logger.LogDebug("Refreshing expired OAuth token");
-
-        var reply = await _auth.RefreshToken(token.RefreshToken, cancellationToken);
-        var newToken = reply is null ? null : NexusOAuthToken.FromReply(reply);
-        if (newToken is null)
+        // Serialize in-process refreshes so concurrent callers at expiry share a single-use refresh token.
+        await _refreshGate.WaitAsync(cancellationToken);
+        try
         {
-            _logger.LogError("The OAuth token endpoint did not return a usable token for the refresh");
+            // Another caller in this process may have refreshed while we waited on the gate.
+            token = await _cache.GetTokenAsync(cancellationToken);
+            if (token is null) return null;
+            if (!token.HasExpired) return token.AccessToken;
 
-            // Nexus may have refused because the other process got there first.
-            var stored = await _cache.ReloadTokenAsync(cancellationToken);
-            return stored is { HasExpired: false } ? stored.AccessToken : null;
+            // Another process (the app next to a game launch) may have refreshed it already, and its refresh
+            // token is the live one.
+            token = await _cache.ReloadTokenAsync(cancellationToken);
+            if (token is null) return null;
+            if (!token.HasExpired) return token.AccessToken;
+
+            _logger.LogDebug("Refreshing expired OAuth token");
+
+            var reply = await _auth.RefreshToken(token.RefreshToken, cancellationToken);
+            var newToken = reply is null ? null : NexusOAuthToken.FromReply(reply);
+            if (newToken is null)
+            {
+                _logger.LogError("The OAuth token endpoint did not return a usable token for the refresh");
+
+                // Nexus may have refused because the other process got there first.
+                var stored = await _cache.ReloadTokenAsync(cancellationToken);
+                return stored is { HasExpired: false } ? stored.AccessToken : null;
+            }
+
+            await _cache.SetTokenAsync(newToken, cancellationToken);
+            return newToken.AccessToken;
         }
-
-        await _cache.SetTokenAsync(newToken, cancellationToken);
-        return newToken.AccessToken;
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
 
     /// <inheritdoc/>

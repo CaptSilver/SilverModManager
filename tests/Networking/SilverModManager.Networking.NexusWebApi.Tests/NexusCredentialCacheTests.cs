@@ -287,9 +287,9 @@ public class NexusCredentialCacheTests : IDisposable
         await store.HeldRead.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Another process stores a newer token and a second reload picks it up while the first is still held.
+        // EnsureLoadedAsync already finished, so ReloadTokenAsync registers its read ticket synchronously before awaiting the gate.
         await AuthTestSupport.StoreToken(inner, "second", TimeSpan.FromHours(1));
         var fast = cache.ReloadTokenAsync(CancellationToken.None).AsTask();
-        await Task.Delay(200);
         release();
 
         await Task.WhenAll(slow, fast).WaitAsync(TimeSpan.FromSeconds(10));
@@ -310,8 +310,8 @@ public class NexusCredentialCacheTests : IDisposable
         var release = store.HoldNextTokenRead();
         var running = cache.ReloadTokenAsync(CancellationToken.None).AsTask();
         await store.HeldRead.WaitAsync(TimeSpan.FromSeconds(10));
+        // EnsureLoadedAsync already finished, so each ReloadTokenAsync registers its ticket synchronously before awaiting the gate.
         var waiting = Enumerable.Range(0, 5).Select(_ => cache.ReloadTokenAsync(CancellationToken.None).AsTask()).ToArray();
-        await Task.Delay(200);
         release();
 
         await Task.WhenAll(waiting.Append(running)).WaitAsync(TimeSpan.FromSeconds(10));

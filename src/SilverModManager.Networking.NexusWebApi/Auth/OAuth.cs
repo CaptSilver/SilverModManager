@@ -70,6 +70,7 @@ public class OAuth
     public async Task<JwtTokenReply?> AuthorizeRequest(CancellationToken cancellationToken)
     {
         var clientId = RequireClientId();
+        cancellationToken.ThrowIfCancellationRequested();
 
         var job = OAuthJob.Create(
             jobMonitor: _jobMonitor,
@@ -80,7 +81,9 @@ public class OAuth
             nxmUrlMessages: _nxmUrlMessages.WhereNotNull()
         );
 
+        using var registration = cancellationToken.Register(() => _jobMonitor.Cancel(job.Job.Id));
         var res = await job;
+        cancellationToken.ThrowIfCancellationRequested();
         return res.ValueOrDefault();
     }
     
@@ -108,9 +111,15 @@ public class OAuth
             { "refresh_token", refreshToken },
         };
 
-        var content = new FormUrlEncodedContent(request);
+        using var content = new FormUrlEncodedContent(request);
 
-        var response = await _http.PostAsync($"{ClientConfig.OAuthUrl}/token", content, cancel);
+        using var response = await _http.PostAsync($"{ClientConfig.OAuthUrl}/token", content, cancel);
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogWarning("OAuth token refresh failed with HTTP status {StatusCode}", (int)response.StatusCode);
+            return null;
+        }
+
         var responseString = await response.Content.ReadAsStringAsync(cancel);
         return JsonSerializer.Deserialize<JwtTokenReply>(responseString);
     }

@@ -221,4 +221,81 @@ public class OAuth2MessageFactoryTests : IDisposable
         request.Headers.Authorization!.Parameter.Should().Be("fresh");
         cache.TokenSource.Should().Be(CredentialSource.Memory);
     }
+
+    [Fact]
+    public async Task ConcurrentRequestsAtExpirySendOneRefreshAndShareTheNewToken()
+    {
+        await AuthTestSupport.StoreToken(_inner, "stale", TimeSpan.FromHours(-1));
+        var cache = Cache(_inner);
+        await cache.EnsureLoadedAsync(CancellationToken.None);
+
+        var refreshCount = 0;
+        var firstRefreshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFirstRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var handler = Substitute.ForPartsOf<MockHttpMessageHandler>();
+        handler.SendMock(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            var attempt = Interlocked.Increment(ref refreshCount);
+            if (attempt == 1)
+            {
+                firstRefreshStarted.TrySetResult();
+                await allowFirstRefresh.Task;
+                return Accepted("fresh");
+            }
+
+            return Rejected();
+        });
+
+        var factory = AuthTestSupport.CreateOAuthFactory(cache, AuthTestSupport.CreateOAuth(_jobMonitor, handler));
+
+        using var firstRequest = new HttpRequestMessage(HttpMethod.Get, "https://example.invalid/1");
+        var firstCall = factory.ApplyAuthentication(firstRequest, CancellationToken.None).AsTask();
+        await firstRefreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var followers = Enumerable.Range(2, 4)
+            .Select(i => new HttpRequestMessage(HttpMethod.Get, $"https://example.invalid/{i}"))
+            .ToArray();
+        try
+        {
+            var followerCalls = followers
+                .Select(req => factory.ApplyAuthentication(req, CancellationToken.None).AsTask())
+                .ToArray();
+
+            await Task.Delay(50);
+            allowFirstRefresh.TrySetResult();
+
+            await Task.WhenAll(followerCalls.Prepend(firstCall)).WaitAsync(TimeSpan.FromSeconds(10));
+
+            refreshCount.Should().Be(1, "concurrent callers must share one single-use refresh");
+            firstRequest.Headers.Authorization?.Parameter.Should().Be("fresh");
+            foreach (var req in followers)
+            {
+                req.Headers.Authorization?.Parameter.Should().Be("fresh");
+            }
+        }
+        finally
+        {
+            foreach (var req in followers) req.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ANonSuccessHtmlRefreshReplyLeavesRequestUnauthenticatedInsteadOfThrowing()
+    {
+        await AuthTestSupport.StoreToken(_inner, "stale", TimeSpan.FromHours(-1));
+        var seen = new List<HttpRequestMessage>();
+        var handler = RefreshEndpoint(seen, () => new HttpResponseMessage(HttpStatusCode.BadGateway)
+        {
+            Content = new StringContent("<html><body>502 Bad Gateway</body></html>"),
+        });
+        var factory = AuthTestSupport.CreateOAuthFactory(Cache(_inner), AuthTestSupport.CreateOAuth(_jobMonitor, handler));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.invalid/");
+        await factory.ApplyAuthentication(request, CancellationToken.None);
+
+        seen.Should().ContainSingle();
+        request.Headers.Authorization.Should().BeNull();
+        (await AuthTestSupport.ReadToken(_inner))!.AccessToken.Should().Be("stale");
+    }
 }

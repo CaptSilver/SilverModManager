@@ -491,9 +491,10 @@ public class LoginManagerTests : IAsyncLifetime
         using var loginManager = CreateLoginManager();
         await new ApiKeyMessageFactory(_cache).SetApiKey("the-key");
 
-        // Give both datom streams time to emit; a merged stream would let the token stream's
-        // "empty" signal clear the user info after the key stream's "present" one.
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        (await NextUser(loginManager)).Name.Should().Be("silver");
+
+        // Confirm the absent token half of the credential signal does not evict a key-only sign-in.
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
 
         loginManager.UserInfo.Should().NotBeNull();
         (await loginManager.GetIsUserLoggedInAsync()).Should().BeTrue();

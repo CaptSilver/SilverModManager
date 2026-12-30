@@ -184,31 +184,49 @@ public class OAuthTests
         #endregion
     }
 
-    // TODO: requires jobs to be cancellable
-    // [Fact]
-    // public async Task AuthorizationCanBeCanceled()
-    // {
-    //     #region Setup
-    //     var stateId = "00000000-0000-0000-0000-000000000000";
-    //
-    //     var messageHandler = Substitute.ForPartsOf<MockHttpMessageHandler>();
-    //     var httpClient = new HttpClient(messageHandler);
-    //
-    //     var idGen = Substitute.For<IIDGenerator>();
-    //     idGen.UUIDv4().Returns(stateId);
-    //
-    //     var os = Substitute.For<IOSInterop>();
-    //     var cts = new CancellationTokenSource();
-    //     #endregion
-    //
-    //     #region Execution
-    //     var oauth = new OAuth(_jobMonitor, _logger, httpClient, idGen, os, CreateSettings("test-client"));
-    //     Func<Task> call = () => oauth.AuthorizeRequest(cts.Token);
-    //     var task = call.Should().ThrowAsync<OperationCanceledException>();
-    //     cts.Cancel();
-    //     await task;
-    //     #endregion
-    // }
+    [Fact]
+    public async Task AuthorizationCanBeCanceled()
+    {
+        var stateId = "00000000-0000-0000-0000-000000000000";
+
+        var messageHandler = Substitute.ForPartsOf<MockHttpMessageHandler>();
+        var httpClient = new HttpClient(messageHandler);
+
+        var idGen = Substitute.For<IIDGenerator>();
+        idGen.UUIDv4().Returns(stateId);
+
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var os = Substitute.For<IOSInterop>();
+        os.When(x => x.OpenUri(Arg.Any<Uri>())).Do(_ => opened.TrySetResult());
+
+        using var cts = new CancellationTokenSource();
+        var oauth = new OAuth(_jobMonitor, _logger, httpClient, idGen, os, CreateSettings("test-client"));
+        var authorizeTask = oauth.AuthorizeRequest(cts.Token);
+
+        await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        Func<Task> act = () => authorizeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task RefreshTokenReturnsNullOnNonSuccessStatusWithHtmlBody()
+    {
+        var messageHandler = Substitute.ForPartsOf<MockHttpMessageHandler>();
+        messageHandler
+            .SendMock(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
+            {
+                Content = new StringContent("<html><body>502 Bad Gateway</body></html>"),
+            }));
+
+        var oauth = new OAuth(_jobMonitor, _logger, new HttpClient(messageHandler), Substitute.For<IIDGenerator>(), Substitute.For<IOSInterop>(), CreateSettings("test-client"));
+
+        var reply = await oauth.RefreshToken("refresh_token", CancellationToken.None);
+
+        reply.Should().BeNull();
+    }
 
     private static readonly JwtTokenReply ReplyToken =
         new()
