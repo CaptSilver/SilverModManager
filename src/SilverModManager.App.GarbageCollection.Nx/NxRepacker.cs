@@ -46,16 +46,36 @@ public static class NxRepacker
         var guid = Guid.NewGuid();
         var id = guid.ToString();
         var tmpArchivePath = archive.FilePath.Parent.Combine(id).AppendExtension(KnownExtensions.Tmp);
-        repacker.AddFilesFromNxArchive(fromAbsolutePathProvider, archive.HeaderState.Header, entries)
-            .WithProgress(progress)
-            .WithOutput(tmpArchivePath.Open(FileMode.Create, FileAccess.ReadWrite, FileShare.None));
-        repacker.Build();
-        // Note: There's a flaw with Nx API, the `Build` method should be virtual,
-        //       will fix soonish.
-        
-        // Delete the original archive.
-        newArchivePath = tmpArchivePath.ReplaceExtension(KnownExtensions.Nx);
-        tmpArchivePath.FileSystem.MoveFile(tmpArchivePath, newArchivePath, true);
+        try
+        {
+            using (var outputStream = tmpArchivePath.Open(FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                repacker.AddFilesFromNxArchive(fromAbsolutePathProvider, archive.HeaderState.Header, entries)
+                    .WithProgress(progress)
+                    .WithOutput(outputStream);
+                repacker.Build();
+            }
+            // Note: There's a flaw with Nx API, the `Build` method should be virtual,
+            //       will fix soonish.
+
+            // Delete the original archive.
+            newArchivePath = tmpArchivePath.ReplaceExtension(KnownExtensions.Nx);
+            tmpArchivePath.FileSystem.MoveFile(tmpArchivePath, newArchivePath, true);
+        }
+        finally
+        {
+            if (tmpArchivePath.FileExists)
+            {
+                try
+                {
+                    tmpArchivePath.Delete();
+                }
+                catch
+                {
+                    // Best-effort cleanup so a delete failure never masks the original repack failure.
+                }
+            }
+        }
         
         end:
         if (deleteOriginal)

@@ -116,11 +116,18 @@ public partial class ALoadoutSynchronizer
         // The collector sweeps the staging store, which waits for every hold.
         stagingHold.Dispose();
 
-        job?.SetStatus(SyncPhases.CleaningUp);
-        await _garbageCollectorRunner.RunAsync();
-
-        // Last, once the Apply is recorded: a failed Apply never reaches here and leaves the caches alone.
+        // Once the Apply is committed, clear stale caches before GC runs so a GC failure or cancellation cannot skip them.
         _cacheClearer.Clear(loadout.InstallationInstance, ChangedGamePaths(syncTree));
+
+        job?.SetStatus(SyncPhases.CleaningUp);
+        try
+        {
+            await _garbageCollectorRunner.RunAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Garbage collection failed after the Apply committed; unused files will be collected on the next run");
+        }
 
         return loadout;
     }
@@ -281,12 +288,20 @@ public partial class ALoadoutSynchronizer
     }
 
     /// <summary>Removes each group's folders that lost a file in the delete phase, judged against the committed state.</summary>
-    private static void CleanEmptyDirectories(List<BackendGroup> groups, List<IReadOnlyCollection<GamePath>> foldersWithDeletedFiles, DeploymentContext context, DiskState newState)
+    private void CleanEmptyDirectories(List<BackendGroup> groups, List<IReadOnlyCollection<GamePath>> foldersWithDeletedFiles, DeploymentContext context, DiskState newState)
     {
         for (var i = 0; i < groups.Count; i++)
         {
-            if (i < foldersWithDeletedFiles.Count && foldersWithDeletedFiles[i].Count > 0)
+            if (i >= foldersWithDeletedFiles.Count || foldersWithDeletedFiles[i].Count == 0) continue;
+            try
+            {
                 groups[i].Backend.CleanDirectories(context, foldersWithDeletedFiles[i], newState);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The commit already succeeded, so a cleanup failure must not fail the sync or stop other backends.
+                Logger.LogWarning(ex, "Could not clean empty folders for backend {Backend} after commit; leaving them in place", groups[i].Backend.Id);
+            }
         }
     }
 

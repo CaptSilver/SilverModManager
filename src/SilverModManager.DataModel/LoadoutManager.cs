@@ -1066,33 +1066,18 @@ internal partial class LoadoutManager : ILoadoutManager
         var duplicate = winnerToLoser.GroupBy(static group => group).FirstOrDefault(static g => g.Count() > 1);
         if (duplicate is not null) throw new ArgumentException($"Group {duplicate.Key.Value} is listed twice.", nameof(winnerToLoser));
 
-        var db = _connection.Db;
-        var blockAscending = winnerToLoser.Reverse().ToList();
-        var current = LoadoutItemGroupPriority
-            .FindByLoadout(db, loadoutId)
-            .Where(static row => row.Target.IsValid())
-            .OrderBy(static row => row.Priority)
-            .Select(static row => row.TargetId)
-            .ToList();
-        var currentSet = current.ToHashSet();
+        var blockAscending = winnerToLoser.Reverse().ToImmutableArray();
         var unplaced = newGroups is null ? [] : blockAscending.Where(newGroups.Contains).ToImmutableArray();
-        var projected = ProjectBlock(current, blockAscending, unplaced);
+        var delta = new RuleDelta { BlockAscending = blockAscending, UnplacedBlockGroups = unplaced };
 
-        // The request is not refused: the resolver in the transaction puts the rules back. The same resolver runs here
-        // over the projection to learn which pairs of the requested order end up the other way round because a rule
-        // names the pair or a chain of rules through other groups does.
-        var rules = LoadoutGroupRule.FindByLoadout(db, loadoutId).ToList();
-        var expanded = ExpandCollectionRules(db, loadoutId, rules.Select(static rule => new GroupRule(rule.SourceId, rule.OtherId, rule.Kind)).ToList());
+        // The request is not refused: the resolver in the transaction puts the rules back. Both paths run the same
+        // ResolveGroupOrder pipeline so the previewed order and committed priority order cannot diverge.
+        var resolved = ResolveGroupOrder(_connection.Db, loadoutId, delta);
+        var projected = resolved.ProjectedOrder;
+        var rules = resolved.StoredRules;
+        var expanded = resolved.ExpandedRules;
         var expandedRules = expanded.Select(static e => e.Rule).ToList();
-        var resolution = RuleResolver.Resolve(projected, expandedRules);
-        if (resolution.Cycle is { } cycle)
-            throw new InvalidOperationException($"The group rules of loadout {loadoutId.Value} contradict each other: {cycle.First.Value} and {cycle.Second.Value}.");
-
-        // The transaction function runs the output rule over the same inputs, so the order it writes is this one.
-        var placed = unplaced.Concat(blockAscending.Where(group => !currentSet.Contains(group))).ToHashSet();
-        var inResolution = resolution.Order.ToHashSet();
-        var outputs = GeneratedOutputGroups.In(db, loadoutId).Where(output => inResolution.Contains(output.Key)).ToDictionary();
-        var ordered = OutputOrderRule.Apply(resolution.Order, placed, current, outputs, [], new RuleReach(expandedRules).MustSitAbove);
+        var ordered = resolved.Ordered;
         var lowered = ordered.Lowered.Select(static pair => pair.Group).ToHashSet();
 
         var finalPosition = new Dictionary<LoadoutItemGroupId, int>();
@@ -1129,7 +1114,7 @@ internal partial class LoadoutManager : ILoadoutManager
             }
         }
 
-        tx.Add(new ApplyGroupRulesTxFunc(loadoutId, new RuleDelta { BlockAscending = [..blockAscending], UnplacedBlockGroups = unplaced }));
+        tx.Add(new ApplyGroupRulesTxFunc(loadoutId, delta));
         var loweredBelow = ordered.Lowered.Select(static pair => new LoweredBelowOutput(pair.Group, pair.Output)).ToList();
         return new GroupOrderResult(overridden, [..winnerToLoser.OrderByDescending(group => finalPosition[group])], loweredBelow);
     }

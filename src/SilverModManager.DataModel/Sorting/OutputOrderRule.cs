@@ -111,6 +111,7 @@ public static class OutputOrderRule
     {
         // The lowest marked group a plain group may not sit above, by the order as it stands before any move.
         var moves = new List<(LoadoutItemGroupId Group, LoadoutItemGroupId Output)>();
+        var moveTargetIndex = new Dictionary<LoadoutItemGroupId, int>();
         for (var i = 0; i < order.Count; i++)
         {
             var group = order[i];
@@ -121,8 +122,9 @@ public static class OutputOrderRule
                 var output = order[j];
                 if (!outputs.ContainsKey(output)) continue;
                 var outranked = basisIndex.TryGetValue(group, out var g) && basisIndex.TryGetValue(output, out var o) && g > o;
-                if (outranked || BlockedByRule(order, j, i, moves, mustOutrank)) continue;
+                if (outranked || BlockedByRule(order, j, i, moveTargetIndex, mustOutrank)) continue;
                 moves.Add((group, output));
+                moveTargetIndex[group] = j;
                 break;
             }
         }
@@ -132,24 +134,24 @@ public static class OutputOrderRule
         return moves;
     }
 
-    // Lowering the group to just below the output at j passes every group from j up to the group's own place. A rule
-    // that makes it sit above one of them (the output itself, or a group above the output) would be broken, unless that
-    // group is going below the same output too and stays under the group.
+    // Lowering the group to just below the output at outputIndex passes every group from outputIndex up to the
+    // group's own place. A rule that makes it sit above one of them (the output itself, or a group above the output)
+    // would be broken, unless that group is also scheduled to move below an output at or below outputIndex and so
+    // ends up strictly below the group after insertion.
     private static bool BlockedByRule(
         List<LoadoutItemGroupId> order,
         int outputIndex,
         int groupIndex,
-        List<(LoadoutItemGroupId Group, LoadoutItemGroupId Output)> moves,
+        Dictionary<LoadoutItemGroupId, int> moveTargetIndex,
         Func<LoadoutItemGroupId, LoadoutItemGroupId, bool>? mustOutrank)
     {
         if (mustOutrank is null) return false;
 
         var group = order[groupIndex];
-        var output = order[outputIndex];
         for (var k = outputIndex; k < groupIndex; k++)
         {
             var passed = order[k];
-            if (moves.Contains((passed, output))) continue;
+            if (moveTargetIndex.TryGetValue(passed, out var targetIdx) && targetIdx <= outputIndex) continue;
             if (mustOutrank(group, passed)) return true;
         }
 

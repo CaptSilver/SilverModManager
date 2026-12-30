@@ -7,6 +7,7 @@ using NexusMods.Paths;
 using NexusMods.Paths.Extensions.Nx.Extensions;
 using NexusMods.Paths.Extensions.Nx.FileProviders;
 using NexusMods.Paths.TestingHelpers;
+using NexusMods.Paths.Utilities;
 using SilverModManager.Sdk.Hashes;
 using Xunit;
 namespace SilverModManager.App.GarbageCollection.Nx.Tests;
@@ -102,6 +103,38 @@ public class NxRepackerTests
         initialArchivePath.FileExists.Should().BeFalse(because: "original archive is deleted after repacking");
         newArchivePath.Directory.Should().BeNull(because: "struct isn't initialized");
         newArchivePath.FileName.Should().BeNull(because: "struct isn't initialized");
+    }
+
+    [Fact]
+    public async Task RepackArchive_WhenMoveFails_DeletesTemporaryArchiveFile()
+    {
+        var fs = new FaultingMoveFileSystem();
+        var folderPath = fs.FromUnsanitizedFullPath("/test/input");
+        fs.CreateDirectory(folderPath);
+        var archivePath = await CreateInitialArchive(fs, folderPath);
+        var collector = SetupGarbageCollector(archivePath, out var header);
+        AddFile1AndFile2(header, collector);
+
+        fs.FailMoves = true;
+        var act = () => collector.CollectGarbage(new Progress<double>(), (progress, toArchive, toRemove, archiveRef) =>
+        {
+            NxRepacker.RepackArchive(progress, toArchive, toRemove, archiveRef, deleteOriginal: false, out _);
+        });
+
+        act.Should().Throw<IOException>().WithMessage("Simulated move failure");
+        archivePath.Parent.EnumerateFiles(KnownExtensions.Tmp).Should().BeEmpty("a failed repack must not leave an orphaned .tmp archive");
+        archivePath.FileExists.Should().BeTrue("the original archive must not be deleted when repacking fails");
+    }
+
+    private sealed class FaultingMoveFileSystem() : InMemoryFileSystem(OSInformation.Shared), IFileSystem
+    {
+        public bool FailMoves { get; set; }
+
+        void IFileSystem.MoveFile(AbsolutePath source, AbsolutePath dest, bool overwrite)
+        {
+            if (FailMoves) throw new IOException("Simulated move failure");
+            MoveFile(source, dest, overwrite);
+        }
     }
 
     private async Task<AbsolutePath> CreateInitialArchive(InMemoryFileSystem fs, AbsolutePath folderPath)

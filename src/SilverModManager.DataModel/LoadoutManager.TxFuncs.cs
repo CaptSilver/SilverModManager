@@ -128,7 +128,7 @@ internal partial class LoadoutManager
     /// <param name="Ascending">The groups that have a live row, lowest priority first.</param>
     /// <param name="ByGroup">The row of each group in <paramref name="Ascending"/>.</param>
     /// <param name="Stale">Rows whose group is gone. They are not part of the order and have to be deleted when the order is rewritten.</param>
-    private sealed record LiveRows(
+    internal sealed record LiveRows(
         List<LoadoutItemGroupId> Ascending,
         Dictionary<LoadoutItemGroupId, LoadoutItemGroupPriority.ReadOnly> ByGroup,
         List<LoadoutItemGroupPriority.ReadOnly> Stale);
@@ -244,6 +244,90 @@ internal partial class LoadoutManager
         }
     }
 
+    /// <summary>The full result of resolving group rules and the output order rule for a loadout.</summary>
+    internal sealed record ResolvedGroupOrder(
+        LiveRows Live,
+        List<LoadoutItemGroupId> ProjectedOrder,
+        List<LoadoutGroupRule.ReadOnly> StoredRules,
+        List<(GroupRule Rule, int Origin)> ExpandedRules,
+        OutputOrder Ordered);
+
+    /// <summary>
+    /// Shared pipeline used by both <see cref="SetGroupOrder"/> and <see cref="ApplyGroupRulesTxFunc"/> so the
+    /// previewed order and the committed priority order are always computed from the same live rows, rules, and
+    /// output-order rules.
+    /// </summary>
+    internal static ResolvedGroupOrder ResolveGroupOrder(IDb db, LoadoutId loadoutId, RuleDelta delta)
+    {
+        var removed = delta.RemovedGroups.ToHashSet();
+        var live = ReadLiveRows(db, loadoutId, removed);
+        var rowOfGroup = live.ByGroup;
+
+        // Rules on a collection stand for rules on its mods, which are what the order is made of.
+        var collections = CollectionMembers(db, loadoutId, delta.MovedGroups);
+        var storedRules = LoadoutGroupRule.FindByLoadout(db, loadoutId).ToList();
+        var expanded = RuleResolver.ExpandCollections(
+            storedRules.Select(static rule => new GroupRule(rule.SourceId, rule.OtherId, rule.Kind)).ToList(),
+            collections);
+        var expandedRules = expanded.Select(static e => e.Rule).ToList();
+        var expandedDelta = delta with
+        {
+            Candidates = [..RuleResolver.ExpandCollections(delta.Candidates, collections).Select(static e => e.Rule)],
+        };
+
+        var basisOrder = live.Ascending;
+        var projectedOrder = basisOrder;
+        if (!delta.BlockAscending.IsEmpty)
+            projectedOrder = ProjectBlock(basisOrder, delta.BlockAscending.Where(group => !removed.Contains(group)).ToList(), delta.UnplacedBlockGroups);
+
+        var resolution = RuleResolver.Resolve(projectedOrder, expandedRules, expandedDelta);
+        if (resolution.Cycle is { } cycle)
+            throw new InvalidOperationException($"The group rules of loadout {loadoutId.Value} contradict each other: {cycle.First.Value} and {cycle.Second.Value}.");
+
+        var placed = delta.NewGroups
+            .Concat(delta.UnplacedBlockGroups)
+            .Concat(delta.BlockAscending.Where(group => !rowOfGroup.ContainsKey(group)))
+            .ToHashSet();
+        var inOrder = resolution.Order.ToHashSet();
+        var outputs = GeneratedOutputGroups.In(db, loadoutId)
+            .Where(output => inOrder.Contains(output.Key))
+            .ToDictionary();
+
+        // This path creates no output group, so there is no graph to place one by. The rules go in so a group a
+        // rule forces above an output is not lowered: the next resolve would undo that, and the output would lose
+        // the files after an unrelated change.
+        var ordered = OutputOrderRule.Apply(
+            resolution.Order,
+            placed,
+            OutputRuleBasis(db, loadoutId, delta, basisOrder),
+            outputs,
+            [],
+            new RuleReach([..expandedRules, ..expandedDelta.Candidates]).MustSitAbove);
+
+        return new ResolvedGroupOrder(live, projectedOrder, storedRules, expanded, ordered);
+    }
+
+    // The order the output rule compares against. A group that replaces removed ones takes the place of the
+    // highest-ranked of them, so updating a mod that outranked an output does not drop it below the output.
+    private static List<LoadoutItemGroupId> OutputRuleBasis(IDb db, LoadoutId loadoutId, RuleDelta delta, List<LoadoutItemGroupId> basisOrder)
+    {
+        if (delta.ReplacedGroups.IsEmpty) return basisOrder;
+
+        var replaced = delta.ReplacedGroups.ToHashSet();
+        var withReplaced = ReadLiveRows(db, loadoutId, new HashSet<LoadoutItemGroupId>()).Ascending;
+        var anchor = withReplaced.FindLastIndex(replaced.Contains);
+        if (anchor < 0) return basisOrder;
+
+        var result = new List<LoadoutItemGroupId>(withReplaced.Count + delta.NewGroups.Length);
+        for (var i = 0; i < withReplaced.Count; i++)
+        {
+            if (i == anchor) result.AddRange(delta.NewGroups);
+            else if (!replaced.Contains(withReplaced[i])) result.Add(withReplaced[i]);
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// Rewrites a loadout's group priorities so the stored rules, plus the changes in <paramref name="delta"/>, hold.
     /// </summary>
@@ -268,69 +352,9 @@ internal partial class LoadoutManager
         public void Apply(ITransaction tx, IDb basis)
         {
             ClaimPriorityRows(tx, loadoutId, typeof(ApplyGroupRulesTxFunc));
-            var removed = delta.RemovedGroups.ToHashSet();
-            var live = ReadLiveRows(basis, loadoutId, removed);
-            foreach (var row in live.Stale) tx.Delete(row.Id, recursive: false);
-            var rowOfGroup = live.ByGroup;
-
-            // Rules on a collection stand for rules on its mods, which are what the order is made of.
-            var collections = CollectionMembers(basis, loadoutId, delta.MovedGroups);
-            var storedRules = RuleResolver.ExpandCollections(
-                LoadoutGroupRule
-                    .FindByLoadout(basis, loadoutId)
-                    .Select(static rule => new GroupRule(rule.SourceId, rule.OtherId, rule.Kind))
-                    .ToList(),
-                collections).Select(static expanded => expanded.Rule);
-            var expandedDelta = delta with
-            {
-                Candidates = [..RuleResolver.ExpandCollections(delta.Candidates, collections).Select(static expanded => expanded.Rule)],
-            };
-
-            var basisOrder = live.Ascending;
-            var projectedOrder = basisOrder;
-            if (!delta.BlockAscending.IsEmpty)
-                projectedOrder = ProjectBlock(basisOrder, delta.BlockAscending.Where(group => !removed.Contains(group)).ToList(), delta.UnplacedBlockGroups);
-
-            var storedList = storedRules.ToList();
-            var resolution = RuleResolver.Resolve(projectedOrder, storedList, expandedDelta);
-            if (resolution.Cycle is { } cycle)
-                throw new InvalidOperationException($"The group rules of loadout {loadoutId.Value} contradict each other: {cycle.First.Value} and {cycle.Second.Value}.");
-
-            var placed = delta.NewGroups
-                .Concat(delta.UnplacedBlockGroups)
-                .Concat(delta.BlockAscending.Where(group => !rowOfGroup.ContainsKey(group)))
-                .ToHashSet();
-            var inOrder = resolution.Order.ToHashSet();
-            var outputs = GeneratedOutputGroups.In(basis, loadoutId)
-                .Where(output => inOrder.Contains(output.Key))
-                .ToDictionary();
-
-            // This path creates no output group, so there is no graph to place one by. The rules go in so a group a
-            // rule forces above an output is not lowered: the next resolve would undo that, and the output would lose
-            // the files after an unrelated change.
-            var ordered = OutputOrderRule.Apply(resolution.Order, placed, OutputRuleBasis(basis, basisOrder), outputs, [], new RuleReach([..storedList, ..expandedDelta.Candidates]).MustSitAbove).Order;
-            NumberOrder(tx, loadoutId, ordered, rowOfGroup);
-        }
-
-        // The order the output rule compares against. A group that replaces removed ones takes the place of the
-        // highest-ranked of them, so updating a mod that outranked an output does not drop it below the output.
-        private List<LoadoutItemGroupId> OutputRuleBasis(IDb basis, List<LoadoutItemGroupId> basisOrder)
-        {
-            if (delta.ReplacedGroups.IsEmpty) return basisOrder;
-
-            var replaced = delta.ReplacedGroups.ToHashSet();
-            var withReplaced = ReadLiveRows(basis, loadoutId, new HashSet<LoadoutItemGroupId>()).Ascending;
-            var anchor = withReplaced.FindLastIndex(replaced.Contains);
-            if (anchor < 0) return basisOrder;
-
-            var result = new List<LoadoutItemGroupId>(withReplaced.Count + delta.NewGroups.Length);
-            for (var i = 0; i < withReplaced.Count; i++)
-            {
-                if (i == anchor) result.AddRange(delta.NewGroups);
-                else if (!replaced.Contains(withReplaced[i])) result.Add(withReplaced[i]);
-            }
-
-            return result;
+            var resolved = ResolveGroupOrder(basis, loadoutId, delta);
+            foreach (var row in resolved.Live.Stale) tx.Delete(row.Id, recursive: false);
+            NumberOrder(tx, loadoutId, resolved.Ordered.Order, resolved.Live.ByGroup);
         }
     }
 }

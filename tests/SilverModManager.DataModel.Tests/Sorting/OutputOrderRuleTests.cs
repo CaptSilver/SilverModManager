@@ -193,6 +193,21 @@ public class OutputOrderRuleTests
     }
 
     [Fact]
+    public void APlacedGroupIsLoweredBelowAHigherOutputWhenItsPrerequisiteMovesBelowAnEarlierOutput()
+    {
+        var result = Apply(
+            [Out1, Out2, C, A],
+            placed: [C, A],
+            basis: [Out1, Out2],
+            Marked((Out1, First), (Out2, Second)),
+            Graph,
+            mustOutrank: (group, other) => group == A && (other == Out1 || other == C));
+
+        result.Order.Should().Equal(C, Out1, A, Out2);
+        result.Lowered.Should().Equal([(C, Out1), (A, Out2)]);
+    }
+
+    [Fact]
     public void ANewOutputWithALaterOutputThatDoesNotBuildOnItLandsOnTop()
     {
         var result = Apply([A, B, Out2, Out1], placed: [Out1], basis: [A, B, Out2], Marked((Out1, First), (Out2, Second)), Graph, dependsOn: static (_, _) => false);

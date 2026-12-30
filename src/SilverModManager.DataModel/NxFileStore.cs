@@ -90,6 +90,13 @@ public class NxFileStore : IFileStore, IReadOnlyStreamSource
     /// to read an empty file (which is never going to be archived). 
     /// </summary>
     private static readonly Hash EmptyFile = Array.Empty<byte>().xxHash3();
+    private static readonly DateTime ProcessStartUtc = GetProcessStartUtc();
+
+    private static DateTime GetProcessStartUtc()
+    {
+        using var current = Process.GetCurrentProcess();
+        return current.StartTime.ToUniversalTime();
+    }
 
     /// <summary>
     /// Constructor
@@ -116,6 +123,8 @@ public class NxFileStore : IFileStore, IReadOnlyStreamSource
     /// <inheritdoc />
     public void ReloadCaches()
     {
+        SweepOrphanTempArchives();
+
         var oldIndex = _index;
 
         var archives = _archiveLocations
@@ -139,6 +148,33 @@ public class NxFileStore : IFileStore, IReadOnlyStreamSource
 
         _index = ArchiveIndex.Of(archives);
         RaiseArchivesChanged(GainedFiles(oldIndex, archives));
+    }
+
+    /// <summary>
+    /// Deletes orphaned <c>&lt;guid&gt;.tmp</c> archives left behind by an earlier process that died mid-write.
+    /// Files modified at or after this process started are left untouched so live writes cannot be raced.
+    /// </summary>
+    private void SweepOrphanTempArchives()
+    {
+        foreach (var folder in _archiveLocations)
+        {
+            if (!folder.DirectoryExists()) continue;
+
+            foreach (var file in folder.EnumerateFiles(KnownExtensions.Tmp))
+            {
+                if (!Guid.TryParse(Path.GetFileNameWithoutExtension(file.FileName), out _)) continue;
+                try
+                {
+                    if (file.FileInfo.LastWriteTimeUtc >= ProcessStartUtc) continue;
+                    file.Delete();
+                    _logger.LogInformation("Deleted orphaned temporary archive {TempPath} left by an earlier process", file);
+                }
+                catch (Exception e)
+                {
+                    _logger.LogWarning(e, "Failed to delete orphaned temporary archive {TempPath}", file);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -261,42 +297,77 @@ public class NxFileStore : IFileStore, IReadOnlyStreamSource
             return;
         }
 
-        foreach (var kv in filesToBackup)
+        var openedStreams = new List<Stream>(filesToBackup.Count);
+        AbsolutePath outputPath = default;
+        try
         {
-            var (hash, (fileToBackup, _)) = kv;
-
-            var stream = await fileToBackup.StreamFactory.GetStreamAsync();
-            filesToBackup[hash] = (fileToBackup, stream);
-
-            builder.AddFile(stream, new AddFileParams
+            foreach (var kv in filesToBackup)
             {
-                RelativePath = fileToBackup.Identity.XxHash3().ToHex(),
-            });
+                var (hash, (fileToBackup, _)) = kv;
+
+                var stream = await fileToBackup.StreamFactory.GetStreamAsync();
+                openedStreams.Add(stream);
+                filesToBackup[hash] = (fileToBackup, stream);
+
+                builder.AddFile(stream, new AddFileParams
+                {
+                    RelativePath = fileToBackup.Identity.XxHash3().ToHex(),
+                });
+            }
+
+            builder.WithMaxNumThreads(PackerThreads(filesToBackup.Sum(kv => (long)kv.Value.Item1.Size.Value)));
+            _logger.LogDebug("Backing up {Count} files of {Size} in size", filesToBackup.Count, filesToBackup.Sum(kv => kv.Value.Item1.Size));
+            var guid = Guid.NewGuid();
+            var id = guid.ToString();
+            outputPath = _archiveLocations.First().Combine(id).AppendExtension(KnownExtensions.Tmp);
+
+            await using (var outputStream = outputPath.Create())
+            {
+                builder.WithOutput(outputStream);
+                builder.Build();
+            }
+
+            forward?.Report(1.0);
+
+            foreach (var stream in openedStreams)
+            {
+                if (!ReferenceEquals(stream, Stream.Null))
+                    await stream.DisposeAsync();
+            }
+            openedStreams.Clear();
+
+            var finalPath = outputPath.ReplaceExtension(KnownExtensions.Nx);
+            await outputPath.MoveToAsync(finalPath, token: token);
+
+            AddArchiveToCache(finalPath, filesToBackup);
         }
-
-        builder.WithMaxNumThreads(PackerThreads(filesToBackup.Sum(kv => (long)kv.Value.Item1.Size.Value)));
-        _logger.LogDebug("Backing up {Count} files of {Size} in size", filesToBackup.Count, filesToBackup.Sum(kv => kv.Value.Item1.Size));
-        var guid = Guid.NewGuid();
-        var id = guid.ToString();
-        var outputPath = _archiveLocations.First().Combine(id).AppendExtension(KnownExtensions.Tmp);
-
-        await using (var outputStream = outputPath.Create())
+        finally
         {
-            builder.WithOutput(outputStream);
-            builder.Build();
+            foreach (var stream in openedStreams)
+            {
+                if (ReferenceEquals(stream, Stream.Null)) continue;
+                try
+                {
+                    await stream.DisposeAsync();
+                }
+                catch (Exception e)
+                {
+                    _logger.LogWarning(e, "Failed to dispose backup source stream during cleanup");
+                }
+            }
+
+            if (outputPath != default && outputPath.FileExists)
+            {
+                try
+                {
+                    outputPath.Delete();
+                }
+                catch (Exception e)
+                {
+                    _logger.LogWarning(e, "Failed to delete temporary archive {TempPath}", outputPath);
+                }
+            }
         }
-
-        forward?.Report(1.0);
-
-        foreach (var kv in filesToBackup)
-        {
-            await kv.Value.Item2.DisposeAsync();
-        }
-
-        var finalPath = outputPath.ReplaceExtension(KnownExtensions.Nx);
-        await outputPath.MoveToAsync(finalPath, token: token);
-
-        AddArchiveToCache(finalPath, filesToBackup);
     }
 
     /// <inheritdoc />
