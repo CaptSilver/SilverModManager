@@ -67,14 +67,14 @@ internal sealed class Ba2ArchiveReader : IBethesdaArchiveReader
         }
 
         var lz4 = compression == LzCompression;
-        var records = type == Ba2EntryType.Gnrl
+        var (records, recordsEnd) = type == Ba2EntryType.Gnrl
             ? ReadGeneral(source, position, fileCount)
             : ReadTextures(source, position, fileCount);
 
-        var names = nameTableOffset > 0 ? ReadNames(source, nameTableOffset, fileCount) : null;
+        var names = nameTableOffset > 0 ? ReadNames(source, nameTableOffset, recordsEnd, fileCount) : null;
 
         var entries = new List<IBethesdaArchiveEntry>((int)Math.Min(fileCount, 1u << 20));
-        for (var i = 0; i < fileCount; i++)
+        for (var i = 0; i < records.Length; i++)
         {
             // Without a name table the only name an entry has is its name hash.
             var path = RelativePath.FromUnsanitizedInput(names?[i] ?? records[i].NameHash.ToString("X"));
@@ -87,10 +87,9 @@ internal sealed class Ba2ArchiveReader : IBethesdaArchiveReader
 
     private readonly record struct Record(uint NameHash, Func<ArchiveSource, int, RelativePath, bool, IBethesdaArchiveEntry> Build);
 
-    private static Record[] ReadGeneral(ArchiveSource source, long position, uint fileCount)
+    private static (Record[] Records, long NextPosition) ReadGeneral(ArchiveSource source, long position, uint fileCount)
     {
-        source.RequireAvailable(position, (ulong)fileCount * GeneralRecordLength);
-        var block = source.ReadBytes(position, checked((int)fileCount * GeneralRecordLength));
+        var block = source.ReadBlock(position, (ulong)fileCount * GeneralRecordLength);
         var records = new Record[fileCount];
         for (var i = 0; i < records.Length; i++)
         {
@@ -105,7 +104,7 @@ internal sealed class Ba2ArchiveReader : IBethesdaArchiveReader
             var align = BinaryPrimitives.ReadUInt32LittleEndian(r[32..]);
 
             if (offset > long.MaxValue)
-                throw BethesdaArchiveException.Invalid(ArchiveKind.Ba2, position + i * GeneralRecordLength + 16, "file offset is out of range");
+                throw BethesdaArchiveException.Invalid(ArchiveKind.Ba2, position + (long)i * GeneralRecordLength + 16, "file offset is out of range");
 
             records[i] = new Record(nameHash, (src, index, path, lz4) => new Ba2GeneralEntry(
                 src,
@@ -113,13 +112,16 @@ internal sealed class Ba2ArchiveReader : IBethesdaArchiveReader
                 (long)offset, packedSize, fullSize, lz4));
         }
 
-        return records;
+        return (records, position + block.Length);
     }
 
-    private static Record[] ReadTextures(ArchiveSource source, long position, uint fileCount)
+    private static (Record[] Records, long NextPosition) ReadTextures(ArchiveSource source, long position, uint fileCount)
     {
         // Texture records vary in length, but none is shorter than its fixed part.
         source.RequireAvailable(position, (ulong)fileCount * TextureRecordLength);
+        if (fileCount > (uint)Array.MaxLength)
+            throw BethesdaArchiveException.Invalid(ArchiveKind.Ba2, position, $"file count {fileCount} exceeds the maximum readable size");
+
         var records = new Record[fileCount];
         for (var i = 0; i < records.Length; i++)
         {
@@ -165,28 +167,60 @@ internal sealed class Ba2ArchiveReader : IBethesdaArchiveReader
                 locations, lz4));
         }
 
-        return records;
+        return (records, position);
     }
 
-    private static string[] ReadNames(ArchiveSource source, ulong tableOffset, uint fileCount)
+    private static string[] ReadNames(ArchiveSource source, ulong tableOffset, long recordsEnd, uint fileCount)
     {
         if (tableOffset > (ulong)source.Length)
             throw BethesdaArchiveException.Truncated(ArchiveKind.Ba2, (long)Math.Min(tableOffset, long.MaxValue), (long)fileCount * 2);
+        if (tableOffset < (ulong)recordsEnd)
+            throw BethesdaArchiveException.Invalid(ArchiveKind.Ba2, 16, $"name table offset {tableOffset} lies inside the header or file table");
 
         var offset = (long)tableOffset;
-        var table = source.ReadBytes(offset, checked((int)(source.Length - offset)));
+        source.RequireAvailable(offset, (ulong)fileCount * 2);
+        if (fileCount == 0) return [];
+
+        const int BufferSize = 64 * 1024;
         var names = new string[fileCount];
-        var cursor = 0;
+        var buffer = new byte[(int)Math.Min(source.Length - offset, BufferSize)];
+        var bufferedStart = 0;
+        var bufferedCount = 0;
+        var position = offset;
+        source.Stream.Position = offset;
+
+        void Fill(int needed)
+        {
+            if (bufferedCount >= needed) return;
+            if (needed > buffer.Length)
+                throw BethesdaArchiveException.Truncated(ArchiveKind.Ba2, position, needed);
+
+            if (bufferedCount > 0 && bufferedStart > 0)
+                buffer.AsSpan(bufferedStart, bufferedCount).CopyTo(buffer);
+            bufferedStart = 0;
+
+            while (bufferedCount < needed)
+            {
+                var read = source.Stream.Read(buffer, bufferedCount, buffer.Length - bufferedCount);
+                if (read == 0)
+                    throw BethesdaArchiveException.Truncated(ArchiveKind.Ba2, position, needed);
+                bufferedCount += read;
+            }
+        }
+
         for (var i = 0; i < names.Length; i++)
         {
-            if (cursor + 2 > table.Length)
-                throw BethesdaArchiveException.Truncated(ArchiveKind.Ba2, offset + cursor, 2);
-            var length = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(cursor));
-            cursor += 2;
-            if (cursor + length > table.Length)
-                throw BethesdaArchiveException.Truncated(ArchiveKind.Ba2, offset + cursor, length);
-            names[i] = Encoding.UTF8.GetString(table, cursor, length);
-            cursor += length;
+            Fill(2);
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(bufferedStart, 2));
+            bufferedStart += 2;
+            bufferedCount -= 2;
+            position += 2;
+
+            Fill(length);
+            names[i] = length == 0 ? string.Empty : Encoding.UTF8.GetString(buffer, bufferedStart, length);
+            bufferedStart += length;
+            bufferedCount -= length;
+            position += length;
         }
 
         return names;

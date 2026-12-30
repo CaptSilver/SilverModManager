@@ -44,10 +44,12 @@ internal static class Ba2Payload
                 if (fullSize > packedSize * MaxLz4Expansion)
                     throw BethesdaArchiveException.Invalid(ArchiveKind.Ba2, position, $"{what} claims {fullSize} bytes from {packedSize} compressed bytes");
 
-                var packed = source.ReadBytes(position, checked((int)packedSize));
-                var full = new byte[fullSize];
+                var packedLength = source.RequireByteLength(position, packedSize);
+                var fullLength = source.RequireByteLength(position, fullSize);
+                var packed = source.ReadBytes(position, packedLength);
+                var full = new byte[fullLength];
                 var decoded = LZ4Codec.PartialDecode(packed, full);
-                if (decoded != fullSize)
+                if (decoded != fullLength)
                     throw new BethesdaArchiveException($"Ba2 archive entry {what} could not be decompressed: the LZ4 block holds {decoded} of {fullSize} bytes");
                 await destination.WriteAsync(full, cancellationToken);
                 return;

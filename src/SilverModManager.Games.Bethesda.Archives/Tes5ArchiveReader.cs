@@ -58,14 +58,17 @@ internal sealed class Tes5ArchiveReader : IBethesdaArchiveReader
         if ((archiveFlags & HasFileNames) == 0)
             throw BethesdaArchiveException.Invalid(ArchiveKind.Tes5, 12, "archive has no file names");
 
-        source.RequireAvailable(folderRecordOffset, (ulong)folderCount * (ulong)folderRecordLength);
+        var folderRecordsLength = (ulong)folderCount * (ulong)folderRecordLength;
+        source.RequireAvailable(folderRecordOffset, folderRecordsLength);
+        var folderRecordsSize = source.RequireByteLength(folderRecordOffset, folderRecordsLength);
+        source.RequireByteLength(28, totalFileNameLength);
 
         // Folder records, then per folder its name and file records, then the file names: one stretch. The header's
         // folder name total leaves out the length byte each name carries, and a wrong total only costs extra reads.
         var folderNameTotal = source.ReadUInt32(24);
         source.Prefetch(0, folderRecordOffset + (long)folderCount * folderRecordLength
                            + folderNameTotal + folderCount + (long)fileCount * FileRecordLength + totalFileNameLength);
-        var folderRecords = source.ReadBytes(folderRecordOffset, checked((int)folderCount * folderRecordLength));
+        var folderRecords = source.ReadBytes(folderRecordOffset, folderRecordsSize);
 
         // The file record blocks follow the folder records back to back, whatever the folder offsets say.
         var position = folderRecordOffset + (long)folderCount * folderRecordLength;
@@ -88,7 +91,7 @@ internal sealed class Tes5ArchiveReader : IBethesdaArchiveReader
                 position += 1 + length;
             }
 
-            var records = source.ReadBytes(position, checked((int)count * FileRecordLength));
+            var records = source.ReadBlock(position, (ulong)count * FileRecordLength);
             position += records.Length;
             folders.Add((name, records));
         }
@@ -125,7 +128,10 @@ internal sealed class Tes5ArchiveReader : IBethesdaArchiveReader
     private static string[] ReadFileNames(ArchiveSource source, long position, uint totalLength, uint fileCount, Encoding encoding)
     {
         source.RequireAvailable(position, totalLength);
-        var block = source.ReadBytes(position, checked((int)totalLength));
+        var blockLength = source.RequireByteLength(position, totalLength);
+        if (fileCount > (uint)blockLength)
+            throw BethesdaArchiveException.Invalid(ArchiveKind.Tes5, position, "file name block is too short for the header file count");
+        var block = source.ReadBytes(position, blockLength);
         var names = new string[fileCount];
         var cursor = 0;
         for (var i = 0; i < names.Length; i++)

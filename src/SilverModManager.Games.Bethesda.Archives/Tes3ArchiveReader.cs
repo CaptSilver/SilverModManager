@@ -34,10 +34,9 @@ internal sealed class Tes3ArchiveReader : IBethesdaArchiveReader
 
         // Per file: size and offset (8), name offset (4). The hash table is 8 bytes per file.
         source.RequireAvailable(HeaderLength, (ulong)fileCount * 12);
-
-        var table = source.ReadBytes(HeaderLength, checked((int)fileCount * 8));
+        var tableLength = source.RequireByteLength(HeaderLength, (ulong)fileCount * 8);
         var nameOffsetsStart = HeaderLength + (long)fileCount * 8;
-        var nameOffsets = source.ReadBytes(nameOffsetsStart, checked((int)fileCount * 4));
+        var nameOffsetsLength = source.RequireByteLength(nameOffsetsStart, (ulong)fileCount * 4);
 
         // Names sit between the name offsets and the hash table, which hashOffset (counted from the end of
         // the header) points at.
@@ -45,9 +44,14 @@ internal sealed class Tes3ArchiveReader : IBethesdaArchiveReader
         var hashTableStart = HeaderLength + (long)hashOffset;
         if (hashTableStart < namesStart)
             throw BethesdaArchiveException.Invalid(ArchiveKind.Tes3, 4, $"hash table offset {hashOffset} lies inside the file table");
-        source.RequireAvailable(namesStart, (ulong)(hashTableStart - namesStart) + (ulong)fileCount * 8);
-        var names = source.ReadBytes(namesStart, checked((int)(hashTableStart - namesStart)));
-        var hashes = source.ReadBytes(hashTableStart, checked((int)fileCount * 8));
+        var namesLength = (ulong)(hashTableStart - namesStart);
+        source.RequireAvailable(namesStart, namesLength + (ulong)fileCount * 8);
+        var namesByteLength = source.RequireByteLength(namesStart, namesLength);
+
+        var table = source.ReadBytes(HeaderLength, tableLength);
+        var nameOffsets = source.ReadBytes(nameOffsetsStart, nameOffsetsLength);
+        var names = source.ReadBytes(namesStart, namesByteLength);
+        var hashes = source.ReadBytes(hashTableStart, tableLength);
         var dataOffset = hashTableStart + (long)fileCount * 8;
 
         var entries = new IBethesdaArchiveEntry[fileCount];

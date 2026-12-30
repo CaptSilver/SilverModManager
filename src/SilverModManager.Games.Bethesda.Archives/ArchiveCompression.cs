@@ -71,10 +71,25 @@ internal static class ArchiveCompression
     }
 
     /// <summary>A single raw LZ4 block, which is what Starfield BA2 chunks hold.</summary>
-    public static byte[] Lz4Block(byte[] data)
+    public static byte[] Lz4Block(byte[] data) => Lz4Block(data, Lz4MaximumOutputSize(data.Length));
+
+    internal static int Lz4MaximumOutputSize(int inputLength)
     {
-        var target = new byte[LZ4Codec.MaximumOutputSize(data.Length)];
+        var maxSize = LZ4Codec.MaximumOutputSize(inputLength);
+        if (maxSize <= 0 || maxSize > Array.MaxLength)
+            throw new BethesdaArchiveException($"Input of {inputLength} byte(s) exceeds the maximum LZ4 block size");
+        return maxSize;
+    }
+
+    internal static byte[] Lz4Block(ReadOnlySpan<byte> data, int outputCapacity)
+    {
+        if (outputCapacity <= 0 || outputCapacity > Array.MaxLength)
+            throw new BethesdaArchiveException($"Input of {data.Length} byte(s) exceeds the maximum LZ4 block size");
+
+        var target = new byte[outputCapacity];
         var length = LZ4Codec.Encode(data, target, LZ4Level.L12_MAX);
+        if (length < 0 || (data.Length > 0 && length == 0))
+            throw new BethesdaArchiveException($"Could not LZ4-compress a {data.Length}-byte block into {outputCapacity} byte(s)");
         return target.AsSpan(0, length).ToArray();
     }
 }
