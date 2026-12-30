@@ -49,25 +49,28 @@ public static unsafe class Utf8Comparer
             uint cpA = DecodeUtf8CodePoint(ptrA, lenA, ref indexA);
             uint cpB = DecodeUtf8CodePoint(ptrB, lenB, ref indexB);
 
-            if (cpA < 128 && cpB < 128)
-            {
-                byte ua = FoldAsciiToLower((byte)cpA);
-                byte ub = FoldAsciiToLower((byte)cpB);
-                if (ua != ub)
-                    return ua < ub ? -1 : 1;
-            }
-            else
-            {
-                var rA = Rune.ToUpperInvariant(new Rune(cpA));
-                var rB = Rune.ToUpperInvariant(new Rune(cpB));
-                int c = rA.Value.CompareTo(rB.Value);
-                if (c != 0) return c;
-            }
+            int foldedA = FoldCodePoint(cpA);
+            int foldedB = FoldCodePoint(cpB);
+            if (foldedA != foldedB)
+                return foldedA < foldedB ? -1 : 1;
         }
 
         if (indexA < lenA) return 1;
         if (indexB < lenB) return -1;
         return 0;
+    }
+
+    // Fold every code point through one consistent function so ASCII and non-ASCII
+    // comparisons form a strict weak order (e.g., U+017F 'ſ' -> 'S' -> 's' orders
+    // consistently after ASCII punctuation [ \ ] ^ _ ` just like ASCII 's').
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FoldCodePoint(uint cp)
+    {
+        if (cp < 0x80)
+            return FoldAsciiToLower((byte)cp);
+
+        var upper = Rune.ToUpperInvariant(new Rune(cp)).Value;
+        return upper < 0x80 ? FoldAsciiToLower((byte)upper) : upper;
     }
     
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

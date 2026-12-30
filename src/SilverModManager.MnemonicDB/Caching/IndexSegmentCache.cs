@@ -37,7 +37,7 @@ public class IndexSegmentCache<TKey, TValue>
     /// </summary>
     public IndexSegmentCache<TKey, TValue> Fork(IndexSegment segment, CacheStrategy<TKey,TValue> newStrategy)
     {
-        var newRoot = _root.Evict(_strategy.GetKeysFromRecentlyAdded(segment));
+        var newRoot = Volatile.Read(ref _root).Evict(_strategy.GetKeysFromRecentlyAdded(segment));
         return new IndexSegmentCache<TKey, TValue>(newStrategy, newRoot);
     }
 
@@ -47,7 +47,7 @@ public class IndexSegmentCache<TKey, TValue>
     /// </summary>
     public TValue GetValue(TKey key, IDb context, out bool cacheHit)
     {
-        if (_root.Cache.TryGetValue(key, out var value))
+        if (Volatile.Read(ref _root).Cache.TryGetValue(key, out var value))
         {
             value.Hit();
             cacheHit = true;
@@ -55,9 +55,9 @@ public class IndexSegmentCache<TKey, TValue>
         }
 
         var valueBytes = _strategy.GetBytes(key);
-        AddValue(key, valueBytes);
+        var storedBytes = AddValue(key, valueBytes);
         cacheHit = false;
-        return _strategy.GetValue(key, context, AddValue(key, valueBytes));
+        return _strategy.GetValue(key, context, storedBytes);
     }
 
     /// <summary>
@@ -68,7 +68,7 @@ public class IndexSegmentCache<TKey, TValue>
     {
         while (true)
         {
-            var oldRoot = _root;
+            var oldRoot = Volatile.Read(ref _root);
             
             // If the cache somehow now contains the key, return the value.
             if (oldRoot.Cache.TryGetValue(key, out var newlyAdded))
@@ -85,7 +85,8 @@ public class IndexSegmentCache<TKey, TValue>
     /// <inheritdoc />
     public override string ToString()
     {
-        return $"{typeof(TValue).Name} Cache with {_root.Cache.Count} ({_root.Size}) entries";
+        var root = Volatile.Read(ref _root);
+        return $"{typeof(TValue).Name} Cache with {root.Cache.Count} ({root.Size}) entries";
     }
 
     /// <summary>
@@ -93,6 +94,6 @@ public class IndexSegmentCache<TKey, TValue>
     /// </summary>
     public void Clear()
     {
-        _root = CacheRoot<TKey>.Create();
+        Volatile.Write(ref _root, CacheRoot<TKey>.Create());
     }
 }

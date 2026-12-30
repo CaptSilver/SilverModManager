@@ -1,30 +1,36 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace SilverModManager.MnemonicDB.Caching;
 
 /// <summary>
 /// The value of a cache entry.
 /// </summary>
-public struct CacheValue : IEquatable<CacheValue>
+public sealed class CacheValue : IEquatable<CacheValue>
 {
+    private long _lastAccessed;
+
     /// <summary>
     /// The last time the cache entry was accessed.
     /// </summary>
-    public long LastAccessed;
-    
+    public long LastAccessed
+    {
+        get => Interlocked.Read(ref _lastAccessed);
+        set => Interlocked.Exchange(ref _lastAccessed, value);
+    }
+
     /// <summary>
     /// The cached index segment.
     /// </summary>
     public readonly Memory<byte> Segment;
-    
+
     /// <summary>
     /// Create a new cache value.
     /// </summary>
-    /// <param name="segment"></param>
     public CacheValue(Memory<byte> segment)
     {
-        LastAccessed = CreateLastAccessed();
+        _lastAccessed = CreateLastAccessed();
         Segment = segment;
     }
 
@@ -40,12 +46,17 @@ public struct CacheValue : IEquatable<CacheValue>
     /// </summary>
     public void Hit()
     {
-        LastAccessed = CreateLastAccessed();
+        Interlocked.Exchange(ref _lastAccessed, CreateLastAccessed());
     }
 
     /// <inheritdoc />
-    public bool Equals(CacheValue other)
+    public bool Equals(CacheValue? other)
     {
+        if (other is null)
+            return false;
+        if (ReferenceEquals(this, other))
+            return true;
+
         return LastAccessed == other.LastAccessed && Segment.Equals(other.Segment);
     }
 

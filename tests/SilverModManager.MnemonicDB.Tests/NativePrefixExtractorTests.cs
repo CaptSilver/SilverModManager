@@ -1,7 +1,11 @@
 using System.Runtime.InteropServices;
 using FluentAssertions;
-using Xunit;
+using SilverModManager.MnemonicDB.Abstractions;
+using SilverModManager.MnemonicDB.Abstractions.ElementComparers;
+using SilverModManager.MnemonicDB.Abstractions.Internals;
+using SilverModManager.MnemonicDB.Abstractions.Query;
 using SilverModManager.MnemonicDB.Storage.RocksDbBackend;
+using Xunit;
 
 namespace SilverModManager.MnemonicDB.Tests;
 
@@ -119,5 +123,116 @@ public unsafe class NativePrefixExtractorTests
         var first = NativeComparators.ComparatorName();
         NativeComparators.ComparatorName().Should().Be(first);
         Marshal.PtrToStringAnsi(first).Should().Be("GlobalCompare");
+    }
+
+    private static ulong PackKey(byte[] key)
+    {
+        fixed (byte* ptr = key)
+            return NativePrefixExtractor.Pack(ptr);
+    }
+
+    private static byte[] BuildKey(KeyPrefix prefix, EntityId? trailingRef = null)
+    {
+        var key = new byte[KeyPrefix.Size + sizeof(ulong)];
+        MemoryMarshal.Write(key, prefix);
+        if (trailingRef is { } target)
+            MemoryMarshal.Write(key.AsSpan(KeyPrefix.Size), target);
+        return key;
+    }
+
+    [Theory]
+    [InlineData(IndexType.VAETCurrent)]
+    [InlineData(IndexType.VAETHistory)]
+    public void VaetPrefix_DependsOnlyOnIndexAndReferencedEntityId(IndexType indexType)
+    {
+        var target = PartitionId.Entity.MakeEntityId(0x0012_3456_789A);
+        var otherTargetSamePartition = PartitionId.Entity.MakeEntityId(0x0012_3456_789B);
+        var otherTargetOtherPartition = PartitionId.Temp.MakeEntityId(0x0012_3456_789A);
+
+        var datomA = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(1), AttributeId.From(10), TxId.From(100), false, ValueTag.Reference, indexType),
+            target);
+        var datomB = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(999), AttributeId.From(500), TxId.From(9999), true, ValueTag.Reference, indexType),
+            target);
+        var seekMin = BuildKey(
+            new KeyPrefix(EntityId.MinValueNoPartition, AttributeId.Min, TxId.MinValue, false, ValueTag.Reference, indexType),
+            target);
+        var seekMax = BuildKey(
+            new KeyPrefix(EntityId.MaxValueNoPartition, AttributeId.Max, TxId.MaxValue, true, ValueTag.Reference, indexType),
+            target);
+
+        var expectedPrefix = ((ulong)indexType << 56)
+            | ((target.Value & 0xFF00000000000000UL) >> 8)
+            | (target.Value & 0x0000FFFFFFFFFFFFUL);
+
+        PackKey(datomA).Should().Be(expectedPrefix);
+        PackKey(datomB).Should().Be(expectedPrefix);
+        PackKey(seekMin).Should().Be(expectedPrefix);
+        PackKey(seekMax).Should().Be(expectedPrefix);
+
+        var differentValue = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(1), AttributeId.From(10), TxId.From(100), false, ValueTag.Reference, indexType),
+            otherTargetSamePartition);
+        var differentPartition = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(1), AttributeId.From(10), TxId.From(100), false, ValueTag.Reference, indexType),
+            otherTargetOtherPartition);
+
+        PackKey(differentValue).Should().NotBe(expectedPrefix);
+        PackKey(differentPartition).Should().NotBe(expectedPrefix);
+    }
+
+    [Fact]
+    public void VaetPrefix_ReferencesSliceBoundsMatchDatomPrefix()
+    {
+        var target = PartitionId.Entity.MakeEntityId(0x00AB_CDEF_0123);
+        var slice = SliceDescriptor.CreateReferenceTo(target);
+        var (from, to, _) = slice;
+
+        var datom = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(42), AttributeId.From(7), TxId.From(55), false, ValueTag.Reference, IndexType.VAETCurrent),
+            target);
+
+        var datomPrefix = PackKey(datom);
+        PackKey(from.ToArray()).Should().Be(datomPrefix);
+        PackKey(to.ToArray()).Should().Be(datomPrefix);
+
+        var historyDatom = BuildKey(
+            new KeyPrefix(PartitionId.Entity.MakeEntityId(42), AttributeId.From(7), TxId.From(55), false, ValueTag.Reference, IndexType.VAETHistory),
+            target);
+        PackKey(historyDatom).Should().NotBe(datomPrefix);
+        (PackKey(historyDatom) & 0x00FF_FFFF_FFFF_FFFFUL).Should().Be(datomPrefix & 0x00FF_FFFF_FFFF_FFFFUL);
+    }
+
+    [Fact]
+    public void StructuredPrefixes_ExtractPrimaryKeyComponentPerIndex()
+    {
+        var e1 = PartitionId.Entity.MakeEntityId(42);
+        var e2 = PartitionId.Entity.MakeEntityId(43);
+
+        // EAVT depends only on IndexType + E
+        var eavt1 = BuildKey(new KeyPrefix(e1, AttributeId.From(1), TxId.From(10), false, ValueTag.UInt64, IndexType.EAVTCurrent));
+        var eavt2 = BuildKey(new KeyPrefix(e1, AttributeId.From(99), TxId.From(999), true, ValueTag.Utf8, IndexType.EAVTCurrent));
+        var eavtOther = BuildKey(new KeyPrefix(e2, AttributeId.From(1), TxId.From(10), false, ValueTag.UInt64, IndexType.EAVTCurrent));
+        PackKey(eavt1).Should().Be(PackKey(eavt2));
+        PackKey(eavt1).Should().NotBe(PackKey(eavtOther));
+
+        // AEVT and AVET depend only on IndexType + A
+        foreach (var indexType in new[] { IndexType.AEVTCurrent, IndexType.AEVTHistory, IndexType.AVETCurrent, IndexType.AVETHistory })
+        {
+            var a1 = BuildKey(new KeyPrefix(e1, AttributeId.From(12), TxId.From(10), false, ValueTag.UInt64, indexType));
+            var a2 = BuildKey(new KeyPrefix(e2, AttributeId.From(12), TxId.From(999), true, ValueTag.Utf8, indexType));
+            var aOther = BuildKey(new KeyPrefix(e1, AttributeId.From(13), TxId.From(10), false, ValueTag.UInt64, indexType));
+            PackKey(a1).Should().Be(PackKey(a2));
+            PackKey(a1).Should().NotBe(PackKey(aOther));
+            PackKey(a1).Should().Be(((ulong)indexType << 56) | 12UL);
+        }
+
+        // TxLog depends only on IndexType + T
+        var tx1 = BuildKey(new KeyPrefix(e1, AttributeId.From(1), TxId.From(77), false, ValueTag.UInt64, IndexType.TxLog));
+        var tx2 = BuildKey(new KeyPrefix(e2, AttributeId.From(99), TxId.From(77), true, ValueTag.Utf8, IndexType.TxLog));
+        var txOther = BuildKey(new KeyPrefix(e1, AttributeId.From(1), TxId.From(78), false, ValueTag.UInt64, IndexType.TxLog));
+        PackKey(tx1).Should().Be(PackKey(tx2));
+        PackKey(tx1).Should().NotBe(PackKey(txOther));
     }
 }

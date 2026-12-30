@@ -27,7 +27,10 @@ public record CacheRoot<TKey>(Size Size, ImmutableDictionary<TKey, CacheValue> C
     /// </summary>
     public CacheRoot<TKey> With(TKey key, Memory<byte> data)
     {
-        return new CacheRoot<TKey>(Size + Size.FromLong(data.Length), Cache.SetItem(key, new CacheValue(data)));
+        var adjustedSize = Cache.TryGetValue(key, out var existing)
+            ? Size - Size.FromLong(existing.Segment.Length) + Size.FromLong(data.Length)
+            : Size + Size.FromLong(data.Length);
+        return new CacheRoot<TKey>(adjustedSize, Cache.SetItem(key, new CacheValue(data)));
     }
     
     /// <summary>
@@ -40,7 +43,7 @@ public record CacheRoot<TKey>(Size Size, ImmutableDictionary<TKey, CacheValue> C
             return this;
         
         var entriesByAge = Cache
-            .OrderByDescending(e => e.Value.LastAccessed)
+            .OrderBy(e => e.Value.LastAccessed)
             .ToList();
         
         var desiredSize = maxSize * evictPercentage;
@@ -49,7 +52,7 @@ public record CacheRoot<TKey>(Size Size, ImmutableDictionary<TKey, CacheValue> C
         var currentEntries = Cache.Count;
         var stopPoint = 0;
         
-        while (currentSize > desiredSize || currentEntries > desiredEntries)
+        while (stopPoint < entriesByAge.Count && (currentSize > desiredSize || currentEntries > desiredEntries))
         {
             var entry = entriesByAge[stopPoint];
             currentSize -= Size.FromLong(entry.Value.Segment.Length);
