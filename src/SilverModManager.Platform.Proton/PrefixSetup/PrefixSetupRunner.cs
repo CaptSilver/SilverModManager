@@ -291,7 +291,7 @@ public sealed class PrefixSetupRunner : IPrefixSetupRunner
             cancellationToken.ThrowIfCancellationRequested();
             var failure = action.Kind == PrefixInstallStepKind.RunInstaller
                 ? await RunInstaller(installation, step, action, files[action.FileName], cancellationToken)
-                : await CopyDll(prefix, action, files[action.FileName]);
+                : await CopyDll(prefix, action, files[action.FileName], cancellationToken);
             if (failure is not null) return failure;
         }
 
@@ -346,14 +346,29 @@ public sealed class PrefixSetupRunner : IPrefixSetupRunner
         return $"{action.FileName} failed with exit code {result.ExitCode}." + (output.Length > 0 ? $" Its output ended: {output[^Math.Min(output.Length, 300)..]}" : "");
     }
 
-    private static async Task<string?> CopyDll(ResolvedPrefix prefix, PrefixInstallStep action, AbsolutePath source)
+    private async Task<string?> CopyDll(ResolvedPrefix prefix, PrefixInstallStep action, AbsolutePath source, CancellationToken cancellationToken)
     {
         var folder = prefix.Path.Combine("drive_c/windows").Combine(SystemFolder(action.Architecture));
         if (!folder.DirectoryExists())
             return $"The prefix has no {SystemFolder(action.Architecture)} folder at {folder}, so {action.FileName} cannot be placed. A 32-bit-only prefix is not supported.";
 
-        await folder.Combine(action.DestinationName ?? action.FileName).WriteAllBytesAsync(await source.ReadAllBytesAsync());
-        return null;
+        var dest = folder.Combine(action.DestinationName ?? action.FileName);
+        var tmp = folder.Combine(dest.FileName + ".smm-tmp");
+        try
+        {
+            await using (var from = source.Read())
+            await using (var to = tmp.Create())
+            {
+                await from.CopyToAsync(to, cancellationToken);
+            }
+
+            _fileSystem.MoveFile(tmp, dest, overwrite: true);
+            return null;
+        }
+        finally
+        {
+            if (tmp.FileExists) tmp.Delete();
+        }
     }
 
     private static async Task AppendToWinetricksLog(ResolvedPrefix prefix, PrefixComponentId id)

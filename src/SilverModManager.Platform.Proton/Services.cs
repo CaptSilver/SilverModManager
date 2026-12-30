@@ -50,7 +50,7 @@ public static class Services
         services.AddSingleton<IToolRunner, ToolRunner.ToolRunner>();
         services.AddGameLaunchCore();
         services.AddSingleton<IPrefixInspector, PrefixInspector>();
-        services.AddSingleton<IPrefixFileFetcher>(s => new HttpPrefixFileFetcher(s.GetRequiredService<HttpClient>()));
+        services.AddSingleton<IPrefixFileFetcher>(s => new HttpPrefixFileFetcher(s.GetRequiredService<HttpClient>(), s.GetService<TimeProvider>()));
         services.AddSingleton<PrefixSetupRunner>();
         services.AddSingleton<IPrefixSetupRunner>(s => s.GetRequiredService<PrefixSetupRunner>());
         // The doctor probes launch locks, reads the launch markers and shows the launch options line without the rest

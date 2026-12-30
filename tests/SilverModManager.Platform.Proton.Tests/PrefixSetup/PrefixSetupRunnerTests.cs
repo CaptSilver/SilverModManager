@@ -26,7 +26,7 @@ public class PrefixSetupRunnerTests : IDisposable
     private static readonly byte[] DllX86 = Encoding.ASCII.GetBytes("32-bit dll");
     private static readonly byte[] DllX64 = Encoding.ASCII.GetBytes("64-bit dll");
 
-    private readonly InMemoryFileSystem _fs = new(OSInformation.FakeUnix);
+    private readonly FaultingFileSystem _fs = new(OSInformation.FakeUnix);
     private readonly string _lockDir = Directory.CreateTempSubdirectory("silvermod-setup-").FullName;
     private readonly AbsolutePath _prefixPath;
     private readonly ResolvedPrefix _prefix;
@@ -516,7 +516,62 @@ public class PrefixSetupRunnerTests : IDisposable
         result.Steps.Should().ContainSingle().Which.Status.Should().Be(PrefixSetupStepStatus.Installed);
         (await SysWow64.Combine("d3dcompiler_47.dll").ReadAllBytesAsync()).Should().Equal(DllX86);
         (await System32.Combine("d3dcompiler_47.dll").ReadAllBytesAsync()).Should().Equal(DllX64);
+        SysWow64.EnumerateFiles().Select(f => f.FileName).Should().Equal("d3dcompiler_47.dll");
+        System32.EnumerateFiles().Select(f => f.FileName).Should().Equal("d3dcompiler_47.dll");
         _tools.Commands.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Write_CopyDllMidWriteFailureLeavesNoPartialFileOrTempFile()
+    {
+        _fs.FailWriteUnder = SysWow64;
+
+        var result = await Runner().Run(_installation, Write("d3dcompiler_47") with { Attempts = 1 }, TestContext.Current.CancellationToken);
+
+        result.Failure.Should().NotBeNull();
+        SysWow64.Combine("d3dcompiler_47.dll").FileExists.Should().BeFalse();
+        SysWow64.EnumerateFiles().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Write_CopyDllMidWriteFailurePreservesExistingDestinationUntouched()
+    {
+        var existing = Encoding.ASCII.GetBytes("existing working dll");
+        await SysWow64.Combine("d3dcompiler_47.dll").WriteAllBytesAsync(existing);
+        _fs.FailWriteUnder = SysWow64;
+
+        var result = await Runner().Run(_installation, Write("d3dcompiler_47") with { Attempts = 1 }, TestContext.Current.CancellationToken);
+
+        result.Failure.Should().NotBeNull();
+        (await SysWow64.Combine("d3dcompiler_47.dll").ReadAllBytesAsync(TestContext.Current.CancellationToken)).Should().Equal(existing);
+        SysWow64.EnumerateFiles().Select(f => f.FileName).Should().Equal("d3dcompiler_47.dll");
+    }
+
+    [Fact]
+    public async Task Write_CopyDllSourceReadFailureLeavesNoPartialFileAndPreservesExistingDestination()
+    {
+        var existing = Encoding.ASCII.GetBytes("existing working dll");
+        await SysWow64.Combine("d3dcompiler_47.dll").WriteAllBytesAsync(existing);
+        _fs.FailReadPath = CacheRoot.Combine("prefix-components").Combine(Sha256(DllX86)[..16]).Combine("d3dcompiler_47_32.dll");
+
+        var result = await Runner().Run(_installation, Write("d3dcompiler_47") with { Attempts = 1 }, TestContext.Current.CancellationToken);
+
+        result.Failure.Should().NotBeNull();
+        (await SysWow64.Combine("d3dcompiler_47.dll").ReadAllBytesAsync(TestContext.Current.CancellationToken)).Should().Equal(existing);
+        SysWow64.EnumerateFiles().Select(f => f.FileName).Should().Equal("d3dcompiler_47.dll");
+        System32.Combine("d3dcompiler_47.dll").FileExists.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Write_CopyDllSourceReadFailureLeavesNoPartialFileWhenDestinationIsAbsent()
+    {
+        _fs.FailReadPath = CacheRoot.Combine("prefix-components").Combine(Sha256(DllX86)[..16]).Combine("d3dcompiler_47_32.dll");
+
+        var result = await Runner().Run(_installation, Write("d3dcompiler_47") with { Attempts = 1 }, TestContext.Current.CancellationToken);
+
+        result.Failure.Should().NotBeNull();
+        SysWow64.Combine("d3dcompiler_47.dll").FileExists.Should().BeFalse();
+        SysWow64.EnumerateFiles().Should().BeEmpty();
     }
 
     [Fact]
@@ -725,6 +780,129 @@ public class PrefixSetupRunnerTests : IDisposable
     }
 
     // ---- fakes ----
+
+    private sealed class FaultingFileSystem(IOSInformation os) : InMemoryFileSystem(os)
+    {
+        public AbsolutePath? FailWriteUnder { get; set; }
+        public AbsolutePath? FailReadPath { get; set; }
+        public int BytesBeforeFailure { get; set; } = 4;
+
+        protected override Stream InternalOpenFile(AbsolutePath path, FileMode mode, FileAccess access, FileShare share)
+        {
+            var stream = base.InternalOpenFile(path, mode, access, share);
+            if (FailWriteUnder is { } dir && access.HasFlag(FileAccess.Write) && path.Parent == dir)
+                return new FailingWriteStream(stream, BytesBeforeFailure);
+            if (FailReadPath is { } readPath && access == FileAccess.Read && path == readPath)
+                return new FailingReadStream(stream, BytesBeforeFailure);
+            return stream;
+        }
+    }
+
+    private sealed class FailingWriteStream(Stream inner, int bytesBeforeFailure) : Stream
+    {
+        private int _written;
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            var allow = Math.Min(buffer.Length, Math.Max(0, bytesBeforeFailure - _written));
+            if (allow > 0)
+            {
+                inner.Write(buffer[..allow]);
+                _written += allow;
+            }
+            if (allow < buffer.Length || _written >= bytesBeforeFailure)
+                throw new IOException("simulated mid-copy write failure");
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var allow = Math.Min(buffer.Length, Math.Max(0, bytesBeforeFailure - _written));
+            if (allow > 0)
+            {
+                await inner.WriteAsync(buffer[..allow], cancellationToken);
+                _written += allow;
+            }
+            if (allow < buffer.Length || _written >= bytesBeforeFailure)
+                throw new IOException("simulated mid-copy write failure");
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            await base.DisposeAsync();
+        }
+    }
+
+    private sealed class FailingReadStream(Stream inner, int bytesBeforeFailure) : Stream
+    {
+        private int _read;
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var remaining = bytesBeforeFailure - _read;
+            if (remaining <= 0) throw new IOException("simulated mid-copy source read failure");
+            var n = inner.Read(buffer[..Math.Min(buffer.Length, remaining)]);
+            _read += n;
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var remaining = bytesBeforeFailure - _read;
+            if (remaining <= 0) throw new IOException("simulated mid-copy source read failure");
+            var n = await inner.ReadAsync(buffer[..Math.Min(buffer.Length, remaining)], cancellationToken);
+            _read += n;
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            await base.DisposeAsync();
+        }
+    }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {

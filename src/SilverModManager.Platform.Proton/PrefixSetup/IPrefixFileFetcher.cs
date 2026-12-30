@@ -1,4 +1,6 @@
 using NexusMods.Paths;
+using SilverModManager.Sdk.Errors;
+using SilverModManager.Sdk.IO;
 
 namespace SilverModManager.Platform.Proton.PrefixSetup;
 
@@ -15,8 +17,12 @@ public interface IPrefixFileFetcher
 }
 
 /// <inheritdoc/>
-internal sealed class HttpPrefixFileFetcher(HttpClient client) : IPrefixFileFetcher
+internal sealed class HttpPrefixFileFetcher(HttpClient client, TimeProvider? time = null) : IPrefixFileFetcher
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    internal TimeSpan IdleTimeout { get; init; } = IdleReads.DefaultTimeout;
+
     public async Task Fetch(string url, AbsolutePath destination, CancellationToken cancellationToken)
     {
         try
@@ -24,12 +30,27 @@ internal sealed class HttpPrefixFileFetcher(HttpClient client) : IPrefixFileFetc
             using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             response.EnsureSuccessStatusCode();
 
+            var host = response.RequestMessage?.RequestUri?.Host is { Length: > 0 } requestHost
+                ? requestHost
+                : Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0
+                    ? uri.Host
+                    : url;
+
             destination.Parent.CreateDirectory();
             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var target = destination.Create();
-            await source.CopyToAsync(target, cancellationToken);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await IdleReads.ReadAsync(source, buffer, host, IdleTimeout, _time, cancellationToken)) > 0)
+            {
+                await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            }
         }
         catch (HttpRequestException e)
+        {
+            throw new IOException($"Downloading {url} failed: {e.Message}", e);
+        }
+        catch (DownloadStalledException e)
         {
             throw new IOException($"Downloading {url} failed: {e.Message}", e);
         }
