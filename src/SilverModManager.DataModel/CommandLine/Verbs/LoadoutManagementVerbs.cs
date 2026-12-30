@@ -503,13 +503,14 @@ public static class LoadoutManagementVerbs
         [Option("g", "group", "The group's name, or its id from 'loadout groups list --json' when two share a name")] string group,
         [Injected] ILoadoutManager loadoutManager) => SetGroupSwitch(renderer, loadout, group, enabled: false, loadoutManager);
 
-    [Verb("loadout group remove", "Removes a non-system mod group from a loadout")]
+    [Verb("loadout group remove", "Removes a non-system mod group from a loadout. A restore point is written first, see 'loadout revisions'.")]
     private static async Task<int> RemoveGroup([Injected] IRenderer renderer,
         [Option("l", "loadout", "Loadout the group is in")] Loadout.ReadOnly loadout,
         [Option("g", "group", "The group's name, or its id from 'loadout groups list --json' when two share a name")] string group,
-        [Injected] ILoadoutManager loadoutManager)
+        [Injected] ILoadoutManager loadoutManager,
+        [Injected] ICollectionOwnership ownership)
     {
-        var removed = await LoadoutGroupRemoval.RemoveAsync(loadoutManager, loadout, group);
+        var removed = await LoadoutGroupRemoval.RemoveAsync(loadoutManager, ownership, loadout, group);
         await renderer.TextLine($"Removed group '{removed.Name}' ({removed.Id}) from loadout '{loadout.Name}'.");
         return 0;
     }
@@ -521,6 +522,9 @@ public static class LoadoutManagementVerbs
         [Injected] ILoadoutManager loadoutManager,
         [Injected] CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new LoadoutVerbRefusedException("Loadout name cannot be empty.");
+
         var renamed = await loadoutManager.RenameLoadout(loadout.LoadoutId, name, token);
         await renderer.TextLine($"Renamed loadout ({renamed.LoadoutId}) to '{renamed.Name}'.");
         return 0;

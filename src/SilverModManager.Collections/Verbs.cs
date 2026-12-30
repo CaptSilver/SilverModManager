@@ -196,7 +196,7 @@ internal static class Verbs
         [Option("l", "loadout", "Loadout containing the collection")] Loadout.ReadOnly loadout,
         [Option("c", "collection", "Target collection name or id")] string collection,
         [Option("i", "library-id", "Library item id (EId:...) to install", true)] string? libraryId,
-        [Option("f", "file", "Local archive file path to add and install", true)] string? file,
+        [Option("f", "file", "Local archive file path to add and install", true)] AbsolutePath? file,
         [Option("n", "name", "Override name for the installed mod group", true)] string? name,
         [Option("fomod-choices", "fomod-choices", "Path to a JSON file containing FomodOption[] choices", true)] AbsolutePath? fomodChoices,
         [Option("m", "manifest", "Path to a JSON file containing LocalCollectionInstallEntry[] items", true)] AbsolutePath? manifest,
@@ -212,31 +212,28 @@ internal static class Verbs
         try
         {
             var hasManifest = manifest.HasValue;
-            var hasSingle = !string.IsNullOrWhiteSpace(libraryId) || !string.IsNullOrWhiteSpace(file);
+            var hasSingle = !string.IsNullOrWhiteSpace(libraryId) || file.HasValue;
             if (hasManifest == hasSingle)
                 throw new LoadoutVerbRefusedException("Specify either --manifest or one of --library-id / --file, not both.");
+
+            if (hasManifest && (name is not null || fomodChoices.HasValue))
+                throw new LoadoutVerbRefusedException("Cannot combine --name or --fomod-choices with --manifest; specify them on each manifest entry instead.");
 
             var targetCollection = LocalCollectionInstaller.FindLocalCollection(connection.Db, loadout.LoadoutId, collection);
             var installer = new LocalCollectionInstaller(connection, libraryService, loadoutManager, fileSystem);
 
             List<LocalCollectionInstallEntry> entries;
-            if (hasManifest)
+            if (manifest is { } manifestPath)
             {
-                await using var stream = manifest!.Value.Read();
-                entries = await JsonSerializer.DeserializeAsync<List<LocalCollectionInstallEntry>>(stream, JsonOptions, token)
-                    ?? throw new LoadoutVerbRefusedException($"Manifest '{manifest.Value}' parsed as null.");
+                entries = await ReadJsonFileAsync<List<LocalCollectionInstallEntry>>(manifestPath, "Manifest", token);
             }
             else
             {
-                FomodOption[]? choices = null;
-                if (fomodChoices.HasValue)
-                {
-                    await using var stream = fomodChoices.Value.Read();
-                    choices = await JsonSerializer.DeserializeAsync<FomodOption[]>(stream, JsonOptions, token)
-                        ?? throw new LoadoutVerbRefusedException($"FOMOD choices file '{fomodChoices.Value}' parsed as null.");
-                }
+                var choices = fomodChoices is { } choicesPath
+                    ? await ReadJsonFileAsync<FomodOption[]>(choicesPath, "FOMOD choices file", token)
+                    : null;
 
-                entries = [new LocalCollectionInstallEntry(libraryId, file, name, choices)];
+                entries = [new LocalCollectionInstallEntry(libraryId, file?.ToString(), name, choices)];
             }
 
             var outcomes = await installer.InstallBatchAsync(
@@ -245,16 +242,13 @@ internal static class Verbs
                 targetCollection.CollectionGroupId,
                 unattended,
                 continueOnError,
-                onProgress: hasManifest
+                onProgress: hasManifest && !json
                     ? async (index, total, outcome) =>
                     {
                         var line = outcome.Error is null
                             ? $"[{index}/{total}] OK {outcome.GroupName} ({outcome.GroupId}, {outcome.FileCount} items)"
                             : $"[{index}/{total}] FAIL {outcome.Target}: {outcome.Error}";
-                        if (json)
-                            await Console.Error.WriteLineAsync(line);
-                        else
-                            await renderer.TextLine(line);
+                        await renderer.TextLine(line);
                     }
                     : null,
                 token);
@@ -282,6 +276,24 @@ internal static class Verbs
         {
             await renderer.TextLine(MarkdownText.ToPlain(refusal.Message));
             return CliErrors.RefusalExitCode;
+        }
+    }
+
+    private static async Task<T> ReadJsonFileAsync<T>(AbsolutePath path, string label, CancellationToken token)
+    {
+        try
+        {
+            await using var stream = path.Read();
+            var parsed = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, token);
+            return parsed ?? throw new LoadoutVerbRefusedException($"{label} '{path}' parsed as null.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new LoadoutVerbRefusedException($"Could not read {label.ToLowerInvariant()} '{path}': {ex.Message}");
+        }
+        catch (JsonException ex)
+        {
+            throw new LoadoutVerbRefusedException($"Could not parse {label.ToLowerInvariant()} '{path}': {ex.Message}");
         }
     }
 }

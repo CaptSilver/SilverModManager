@@ -288,4 +288,29 @@ public class LocalCollectionInstallerTests(ITestOutputHelper helper) : ACyberpun
         outcomes[1].Error.Should().NotBeNullOrEmpty();
         outcomes[1].GroupId.Should().BeNull();
     }
+
+    [Fact]
+    public async Task InstallOne_RelativeFilePath_ThrowsLoadoutVerbRefusedException()
+    {
+        var loadout = await CreateLoadout();
+        var collection = await LocalCollectionInstaller.CreateLocalCollectionAsync(Connection, loadout, "RelativeTarget");
+        var entry = new LocalCollectionInstallEntry(null, "relative/path/mod.zip", null, null);
+
+        var act = async () => await Installer.InstallOneAsync(entry, Loadout.Load(Connection.Db, loadout), collection.CollectionGroupId, unattended: true, CancellationToken.None);
+
+        await act.Should().ThrowAsync<LoadoutVerbRefusedException>();
+    }
+
+    [Fact]
+    public async Task InstallOne_MissingFilePath_ThrowsLoadoutVerbRefusedException()
+    {
+        var loadout = await CreateLoadout();
+        var collection = await LocalCollectionInstaller.CreateLocalCollectionAsync(Connection, loadout, "MissingTarget");
+        var missingPath = TemporaryFileManager.CreateFolder().Path.Combine("does-not-exist.zip");
+        var entry = new LocalCollectionInstallEntry(null, missingPath.ToString(), null, null);
+
+        var act = async () => await Installer.InstallOneAsync(entry, Loadout.Load(Connection.Db, loadout), collection.CollectionGroupId, unattended: true, CancellationToken.None);
+
+        await act.Should().ThrowAsync<LoadoutVerbRefusedException>();
+    }
 }

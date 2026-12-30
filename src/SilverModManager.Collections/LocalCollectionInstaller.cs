@@ -1,4 +1,5 @@
 using NexusMods.Paths;
+using NexusMods.Paths.Utilities;
 using SilverModManager.Abstractions.Collections;
 using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Library;
@@ -109,7 +110,19 @@ internal sealed class LocalCollectionInstaller(
         }
         else if (file is not null && libraryItemId is null)
         {
-            var path = fileSystem.FromUnsanitizedFullPath(file);
+            AbsolutePath path;
+            try
+            {
+                path = fileSystem.FromUnsanitizedFullPath(file);
+            }
+            catch (Exception ex) when (ex is ArgumentException or PathException)
+            {
+                throw new LoadoutVerbRefusedException($"'{file}' is not a valid file path: {ex.Message}");
+            }
+
+            if (!path.FileExists)
+                throw new LoadoutVerbRefusedException($"File '{path}' was not found.");
+
             var localFile = await libraryService.AddLocalFile(path, new LoadoutAcquisition(loadout.LoadoutId));
             libraryItem = localFile.AsLibraryFile().AsLibraryItem();
         }
