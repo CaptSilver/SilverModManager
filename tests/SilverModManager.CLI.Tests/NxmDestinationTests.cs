@@ -6,6 +6,7 @@ using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.NexusWebApi;
 using SilverModManager.Abstractions.NexusWebApi.Types;
 using SilverModManager.CLI;
+using SilverModManager.CLI.Types.IpcHandlers;
 using SilverModManager.Games.TestFramework;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk;
@@ -30,6 +31,7 @@ public class NxmDestinationTests(ITestOutputHelper helper) : AStubbedGameIsolate
     protected override IServiceCollection AddServices(IServiceCollection services)
     {
         services.AddGame<SiblingStubbedGame>();
+        services.AddSingleton<ManagedGames>();
         return base.AddServices(services).AddUniversalGameLocator<SiblingStubbedGame>(Version.Parse("0.0.0"));
     }
 
@@ -47,7 +49,7 @@ public class NxmDestinationTests(ITestOutputHelper helper) : AStubbedGameIsolate
             .CreateHandler(expectations, libraryHoldsFile);
     }
 
-    private async Task SeedLoadout(GameId game)
+    private async Task SeedLoadout(GameId game, LoadoutKind kind = LoadoutKind.Default)
     {
         var install = await LoadoutManager.ManageInstallation(InstallationOf(game));
         using var tx = Connection.BeginTransaction();
@@ -56,7 +58,7 @@ public class NxmDestinationTests(ITestOutputHelper helper) : AStubbedGameIsolate
             Name = Guid.NewGuid().ToString(),
             ShortName = "ZZZ",
             InstallationId = install.Id,
-            LoadoutKind = LoadoutKind.Default,
+            LoadoutKind = kind,
             Revision = 0,
             GameVersion = VanityVersion.From("Unknown"),
         };
@@ -149,5 +151,28 @@ public class NxmDestinationTests(ITestOutputHelper helper) : AStubbedGameIsolate
         handler.Events.Received(1).Send(Arg.Is<CliMessages.ModDownloadFailed>(m => m.Reason is FailureReason.AlreadyExists));
         GamesOf(handler.HeldItem!.Value).Should().BeEquivalentTo([SiblingStubbedGame.GameId]);
         IsUnknown(handler.HeldItem.Value).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task UnexpectedFile_IgnoresDeletedLoadoutOnSiblingGame()
+    {
+        await SeedLoadout(StubbedGame.GameId, LoadoutKind.Deleted);
+        await SeedLoadout(SiblingStubbedGame.GameId, LoadoutKind.Default);
+        var handler = await CreateHandler(new ExpectingDownloads(expected: false), libraryHoldsFile: false);
+
+        var item = await Download(handler);
+
+        GamesOf(item).Should().BeEquivalentTo([SiblingStubbedGame.GameId]);
+        IsShared(item).Should().BeFalse("a deleted loadout on a sibling game must not make the download shared");
+    }
+
+    [Fact]
+    public async Task NxmAcquisition_ReturnsUnknownWhenOnlyDeletedLoadoutsExist()
+    {
+        await SeedLoadout(StubbedGame.GameId, LoadoutKind.Deleted);
+
+        var destination = new NxmAcquisition(StubbedGame.NexusModsGameId.Value).Destination(Connection.Db);
+
+        destination.Should().Be(Destination.Unknown);
     }
 }

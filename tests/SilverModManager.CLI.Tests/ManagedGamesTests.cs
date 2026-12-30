@@ -5,10 +5,12 @@ using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.CLI.Types.IpcHandlers;
 using SilverModManager.Games.TestFramework;
+using SilverModManager.Sdk;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.StandardGameLocators.TestHelpers;
 using SilverModManager.StandardGameLocators.TestHelpers.StubbedGames;
+using Loadout = SilverModManager.Sdk.Loadouts.Loadout;
 
 namespace SilverModManager.CLI.Tests;
 
@@ -143,5 +145,99 @@ public class ManagedGamesTests(ITestOutputHelper helper) : AIsolatedGameTest<Man
         var act = () => ManagedWithASecondInstallation(second).LoadoutOf(second);
 
         act.Should().Throw<InvalidOperationException>();
+    }
+
+    private async Task<Loadout.ReadOnly> MarkDeleted(Loadout.ReadOnly loadout)
+    {
+        using var tx = Connection.BeginTransaction();
+        tx.Add(loadout.Id, Loadout.LoadoutKind, LoadoutKind.Deleted);
+        var result = await tx.Commit();
+        return Loadout.Load(result.Db, loadout.Id);
+    }
+
+    [Fact]
+    public async Task ADeletedLoadoutDoesNotMakeItsGameACandidate()
+    {
+        var loadout = await CreateLoadout();
+        await MarkDeleted(loadout);
+
+        Managed().Candidates(IsRepo).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ADeletedLoadoutDoesNotMakeItsInstallationACandidate()
+    {
+        var loadout = await CreateLoadout();
+        await MarkDeleted(loadout);
+
+        Managed().InstallationCandidates(IsRepo).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task LoadoutOfSkipsDeletedLoadouts()
+    {
+        var deleted = await CreateLoadout();
+        await MarkDeleted(deleted);
+        var live = await CreateLoadout();
+
+        var chosen = Managed().LoadoutOf(GameInstallation);
+
+        chosen.Id.Should().Be(live.LoadoutId);
+        chosen.Id.Should().NotBe(deleted.LoadoutId);
+    }
+
+    [Fact]
+    public async Task LoadoutOfThrowsWhenOnlyDeletedLoadoutsExist()
+    {
+        var deleted = await CreateLoadout();
+        await MarkDeleted(deleted);
+
+        var act = () => Managed().LoadoutOf(GameInstallation);
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task DeletedLastAppliedLoadoutIsIgnoredByCandidatesAndLoadoutOf()
+    {
+        var deleted = await MarkDeleted(await CreateLoadout());
+        var live = await CreateLoadout();
+        var sync = Substitute.For<ISynchronizerService>();
+        sync.TryGetLastAppliedLoadout(Arg.Any<GameInstallation>(), out Arg.Any<Loadout.ReadOnly>())
+            .Returns(call => { call[1] = deleted; return true; });
+
+        Managed(sync).Candidates(IsRepo).Should().ContainSingle().Which.HasAppliedLoadout.Should().BeFalse();
+        Managed(sync).LoadoutOf(GameInstallation).Id.Should().Be(live.LoadoutId);
+    }
+
+    [Fact]
+    public async Task ALoadoutForAnUnregisteredGameDoesNotBreakCandidates()
+    {
+        using (var tx = Connection.BeginTransaction())
+        {
+            var unknownInstall = new GameInstallMetadata.New(tx)
+            {
+                Store = GameStore.Unknown,
+                Path = "/nonexistent/unregistered",
+                Name = "Unregistered",
+                Game = GameId.From("Unregistered.Game"),
+            };
+            _ = new Loadout.New(tx)
+            {
+                Name = "Unregistered loadout",
+                ShortName = "UNK",
+                InstallationId = unknownInstall.Id,
+                LoadoutKind = LoadoutKind.Default,
+                Revision = 0,
+                GameVersion = VanityVersion.From("0.0.0"),
+            };
+            await tx.Commit();
+        }
+
+        await CreateLoadout();
+
+        var candidates = Managed().Candidates(IsRepo);
+
+        candidates.Should().ContainSingle().Which.Installation.Game.GameId.Should().Be(ThunderstoreStubbedGame.GameId);
     }
 }

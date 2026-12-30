@@ -26,7 +26,9 @@ public class ManagedGames(IGameRegistry registry, IConnection connection, ISynch
     /// found their game.
     /// </summary>
     public virtual IReadOnlyList<ManagedGame> Candidates(Func<IGameData, bool> isGame)
-        => Select(isGame, installation => Loadout.All(connection.Db).Any(loadout => IsSameGame(loadout.Game, installation.Game)));
+        => Select(isGame, installation => Loadout.All(connection.Db)
+            .Where(static loadout => loadout.IsVisible())
+            .Any(loadout => loadout.TryGetGame(out var game) && IsSameGame(game, installation.Game)));
 
     /// <summary>
     /// The installations <paramref name="isGame"/> accepts that have an applied loadout or a loadout of their own,
@@ -43,7 +45,8 @@ public class ManagedGames(IGameRegistry registry, IConnection connection, ISynch
     /// <exception cref="InvalidOperationException">The installation has no loadout.</exception>
     public virtual ManagedLoadout LoadoutOf(GameInstallation installation)
     {
-        if (synchronizer.TryGetLastAppliedLoadout(installation, out var applied)) return new ManagedLoadout(applied.LoadoutId, applied.Name);
+        if (synchronizer.TryGetLastAppliedLoadout(installation, out var applied) && applied.IsValid() && applied.IsVisible())
+            return new ManagedLoadout(applied.LoadoutId, applied.Name);
 
         var first = LoadoutsOf(installation).FirstOrDefault();
         if (first.IsValid() is false) throw new InvalidOperationException($"{installation.Game.DisplayName} has no loadout.");
@@ -57,7 +60,9 @@ public class ManagedGames(IGameRegistry registry, IConnection connection, ISynch
         {
             if (isGame(installation.Game) is false) continue;
 
-            var applied = synchronizer.TryGetLastAppliedLoadout(installation, out _);
+            var applied = synchronizer.TryGetLastAppliedLoadout(installation, out var appliedLoadout)
+                && appliedLoadout.IsValid()
+                && appliedLoadout.IsVisible();
             if (applied || hasLoadouts(installation)) candidates.Add(new ManagedGame(installation, applied));
         }
 
@@ -65,7 +70,9 @@ public class ManagedGames(IGameRegistry registry, IConnection connection, ISynch
     }
 
     private IEnumerable<Loadout.ReadOnly> LoadoutsOf(GameInstallation installation)
-        => Loadout.All(connection.Db).Where(loadout => registry.TryGetGameInstallation(loadout, out var owner) && owner == installation);
+        => Loadout.All(connection.Db)
+            .Where(static loadout => loadout.IsVisible())
+            .Where(loadout => registry.TryGetGameInstallation(loadout, out var owner) && owner == installation);
 
     // Games with a Nexus Mods id are the same game when the ids match, as they always were; the rest, which would all
     // read as "no id", are told apart by their own id.

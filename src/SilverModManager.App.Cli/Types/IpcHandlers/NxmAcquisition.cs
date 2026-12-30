@@ -21,6 +21,7 @@ public sealed record NxmAcquisition(NexusModsGameId NexusGame) : IAcquisitionCon
     public Destination Destination(IDb db)
     {
         var games = Loadout.All(db)
+            .Where(static loadout => loadout.IsVisible())
             .Select(loadout => loadout.Installation)
             .Where(installation => GameInstallMetadata.GameId.TryGetValue(installation, out var nexusId) && nexusId == NexusGame)
             .Select(installation => GameInstallMetadata.Game.TryGetValue(installation, out var game) ? (GameId?)game : null)

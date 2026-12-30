@@ -270,4 +270,34 @@ public class Ror2mmIpcProtocolHandlerTests
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(crash);
         TheFailure().Should().BeOfType<FailureReason.Unknown>().Which.Exception.Should().BeSameAs(crash);
     }
+
+    private sealed class LookupRefusal(string message) : UserFacingException(message)
+    {
+        public override string Title => "Refused";
+    }
+
+    [Fact]
+    public async Task AThunderstoreOutageDuringCommunityLookupEmitsModDownloadFailed()
+    {
+        var outage = new HttpRequestException("429 Too Many Requests");
+        _installer.CommunitiesOf(RepoLib.Package, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<IReadOnlyList<string>>>(_ => throw outage);
+
+        var act = () => HandlerFor([Install("REPO", "repo")]).Handle(Link, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<HttpRequestException>()).Which.Should().BeSameAs(outage);
+        TheFailure().Should().BeOfType<FailureReason.Unknown>().Which.Exception.Should().BeSameAs(outage);
+    }
+
+    [Fact]
+    public async Task AUserFacingFailureDuringCommunityLookupIsReportedAsRefused()
+    {
+        _installer.CommunitiesOf(RepoLib.Package, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<IReadOnlyList<string>>>(_ => throw new LookupRefusal("Rate limited by `Thunderstore`."));
+
+        var act = () => HandlerFor([Install("REPO", "repo")]).Handle(Link, CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+        TheFailure().Should().BeOfType<FailureReason.Refused>().Which.Message.Should().Be("Rate limited by Thunderstore.");
+    }
 }

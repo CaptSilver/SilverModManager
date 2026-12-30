@@ -47,25 +47,26 @@ public class Ror2mmIpcProtocolHandler(
         }
 
         var package = parsed.Version.Package;
-        var communities = await installer.CommunitiesOf(package, token);
-        if (communities.Count == 0)
-        {
-            Refuse($"Thunderstore has no package {package}.");
-            return;
-        }
-
-        var chosen = LinkTarget.Choose(
-            managedGames,
-            game => ThunderstoreGame.For(game) is { } thunderstore && communities.Contains(thunderstore.ThunderstoreCommunity),
-            linked: package.ToString(),
-            wanted: string.Join(", ", communities),
-            eventBus, logger);
-        if (chosen is not { } loadout) return;
-
-        eventBus.Send(new CliMessages.ModDownloadStarted());
 
         try
         {
+            var communities = await installer.CommunitiesOf(package, token);
+            if (communities.Count == 0)
+            {
+                Refuse($"Thunderstore has no package {package}.");
+                return;
+            }
+
+            var chosen = LinkTarget.Choose(
+                managedGames,
+                game => ThunderstoreGame.For(game) is { } thunderstore && communities.Contains(thunderstore.ThunderstoreCommunity),
+                linked: package.ToString(),
+                wanted: string.Join(", ", communities),
+                eventBus, logger);
+            if (chosen is not { } loadout) return;
+
+            eventBus.Send(new CliMessages.ModDownloadStarted());
+
             // The pinned version from the link: that is the one the user clicked.
             var outcomes = await installer.InstallAsync(parsed.Version, loadout.Id, token);
             var root = outcomes.First(outcome => outcome.Name == parsed.Version.ToString());

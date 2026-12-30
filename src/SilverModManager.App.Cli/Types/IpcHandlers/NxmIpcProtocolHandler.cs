@@ -46,17 +46,19 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
     private readonly IServiceProvider _serviceProvider;
     private readonly IClient _client;
     private readonly IEventBus _eventBus;
+    private readonly ManagedGames? _managedGames;
 
     /// <summary>
     /// constructor
     /// </summary>
     public NxmIpcProtocolHandler(
         IServiceProvider serviceProvider,
-        ILogger<NxmIpcProtocolHandler> logger, 
+        ILogger<NxmIpcProtocolHandler> logger,
         OAuth oauth,
         IClient client,
         IGameDomainToGameIdMappingCache cache,
-        ILoginManager loginManager)
+        ILoginManager loginManager,
+        ManagedGames? managedGames = null)
     {
         _serviceProvider = serviceProvider;
         _eventBus = serviceProvider.GetRequiredService<IEventBus>();
@@ -66,6 +68,7 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
         _client = client;
         _cache = cache;
         _loginManager = loginManager;
+        _managedGames = managedGames ?? serviceProvider.GetService<ManagedGames>();
     }
 
     /// <inheritdoc/>
@@ -122,30 +125,30 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
 
     private async Task HandleCollectionUrl(NXMCollectionUrl collectionUrl, CancellationToken cancel)
     {
-        if (await SignInFailure(cancel) is { } signInFailure)
-        {
-            _eventBus.Send(new CliMessages.CollectionAddFailed(signInFailure));
-            return;
-        }
-        
-        var domain = GameDomain.From(collectionUrl.Game);
-        var nexusModsLibrary = _serviceProvider.GetRequiredService<NexusModsLibrary>();
-        var library = _serviceProvider.GetRequiredService<ILibraryService>();
-        var connection = _serviceProvider.GetRequiredService<IConnection>();
-
-        var game = GetManagedGameFor(domain);
-        if (game is null)
-        {
-            _logger.LogWarning("Collection add aborted: {Game} is not a managed game", collectionUrl.Game);
-            _eventBus.Send(new CliMessages.CollectionAddFailed(new FailureReason.GameNotManaged(collectionUrl.Game)));
-            return;
-        }
-                    
-        var temporaryFileManager = _serviceProvider.GetRequiredService<TemporaryFileManager>();
-        _eventBus.Send(new CliMessages.CollectionAddStarted());
-
         try
         {
+            if (await SignInFailure(cancel) is { } signInFailure)
+            {
+                _eventBus.Send(new CliMessages.CollectionAddFailed(signInFailure));
+                return;
+            }
+
+            var domain = GameDomain.From(collectionUrl.Game);
+
+            var game = GetManagedGameFor(domain);
+            if (game is null)
+            {
+                _logger.LogWarning("Collection add aborted: {Game} is not a managed game", collectionUrl.Game);
+                _eventBus.Send(new CliMessages.CollectionAddFailed(new FailureReason.GameNotManaged(collectionUrl.Game)));
+                return;
+            }
+
+            var nexusModsLibrary = _serviceProvider.GetRequiredService<NexusModsLibrary>();
+            var library = _serviceProvider.GetRequiredService<ILibraryService>();
+            var connection = _serviceProvider.GetRequiredService<IConnection>();
+            var temporaryFileManager = _serviceProvider.GetRequiredService<TemporaryFileManager>();
+            _eventBus.Send(new CliMessages.CollectionAddStarted());
+
             await using var destination = temporaryFileManager.CreateFile();
 
             var slug = collectionUrl.Collection.Slug;
@@ -171,6 +174,10 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
 
             _eventBus.Send(new CliMessages.CollectionAddSucceeded(collectionRevision));
         }
+        catch (OperationCanceledException)
+        {
+            _logger.LogInformation("Collection add cancelled by user for {Game}/{Slug}/{Revision}", collectionUrl.Game, collectionUrl.Collection.Slug, collectionUrl.Revision);
+        }
         catch (Exception e)
         {
             _eventBus.Send(new CliMessages.CollectionAddFailed(new FailureReason.Unknown(e)));
@@ -180,67 +187,66 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
 
     private async Task HandleModUrl(NXMModUrl modUrl, CancellationToken cancel)
     {
-        if (await SignInFailure(cancel) is { } signInFailure)
-        {
-            _eventBus.Send(new CliMessages.ModDownloadFailed(signInFailure));
-            return;
-        }
-        
-        var nexusModsLibrary = _serviceProvider.GetRequiredService<NexusModsLibrary>();
-        var library = _serviceProvider.GetRequiredService<ILibraryService>();
-
-        var domain = GameDomain.From(modUrl.Game);
-        var expectedDownloads = _serviceProvider.GetService<IExpectedNexusDownloads>();
-        var expected = expectedDownloads?.IsExpected(domain, modUrl.ModId, modUrl.FileId) ?? false;
-
-        // A modlist that expects the file says which of the domain's games it is for, and that wins over the loadouts:
-        // the domain alone cannot tell Skyrim SE from Skyrim VR.
-        IAcquisitionContext AcquisitionFor() => expectedDownloads is not null && expectedDownloads.TryGetExpectedGame(domain, modUrl.ModId, modUrl.FileId, out var plannedGame)
-            ? new GameAcquisition(plannedGame)
-            : new NxmAcquisition(_cache[domain]);
-
-        // An expected file is one the app asked the user to download, so the library holding a row for it is no reason to refuse.
-        if (!expected)
-        {
-            var (alreadyDownloaded, items) = await nexusModsLibrary.IsAlreadyDownloaded(modUrl, cancellationToken: cancel);
-            if (alreadyDownloaded)
-            {
-                _logger.LogInformation("File `{Game}/{ModId}/{FileId}` has already been downloaded and will be skipped", modUrl.Game, modUrl.ModId, modUrl.FileId);
-                // Asking for it again from a game's page makes it that game's file too.
-                var acquisition = AcquisitionFor();
-                foreach (var item in items) await library.Adopt(item.AsLibraryItem(), acquisition);
-                _eventBus.Send(new CliMessages.ModDownloadFailed(new FailureReason.AlreadyExists(items.First().AsLibraryItem().Name)));
-                return;
-            }
-
-            var game = GetManagedGameFor(domain);
-            if (game is null)
-            {
-                _logger.LogWarning("Mod download aborted: {Game} is not a managed game", modUrl.Game);
-                _eventBus.Send(new CliMessages.ModDownloadFailed(new FailureReason.GameNotManaged(modUrl.Game)));
-                return;
-            }
-        }
-
-        var temporaryFileManager = _serviceProvider.GetRequiredService<TemporaryFileManager>();
-
-        _eventBus.Send(new CliMessages.ModDownloadStarted());
-        
-        LibraryFile.ReadOnly? libraryFile = null;
         try
         {
+            if (await SignInFailure(cancel) is { } signInFailure)
+            {
+                _eventBus.Send(new CliMessages.ModDownloadFailed(signInFailure));
+                return;
+            }
+
+            var nexusModsLibrary = _serviceProvider.GetRequiredService<NexusModsLibrary>();
+            var library = _serviceProvider.GetRequiredService<ILibraryService>();
+
+            var domain = GameDomain.From(modUrl.Game);
+            var expectedDownloads = _serviceProvider.GetService<IExpectedNexusDownloads>();
+            var expected = expectedDownloads?.IsExpected(domain, modUrl.ModId, modUrl.FileId) ?? false;
+
+            // A modlist that expects the file says which of the domain's games it is for, and that wins over the loadouts:
+            // the domain alone cannot tell Skyrim SE from Skyrim VR.
+            IAcquisitionContext AcquisitionFor() => expectedDownloads is not null && expectedDownloads.TryGetExpectedGame(domain, modUrl.ModId, modUrl.FileId, out var plannedGame)
+                ? new GameAcquisition(plannedGame)
+                : new NxmAcquisition(_cache[domain]);
+
+            // An expected file is one the app asked the user to download, so the library holding a row for it is no reason to refuse.
+            if (!expected)
+            {
+                var (alreadyDownloaded, items) = await nexusModsLibrary.IsAlreadyDownloaded(modUrl, cancellationToken: cancel);
+                if (alreadyDownloaded)
+                {
+                    _logger.LogInformation("File `{Game}/{ModId}/{FileId}` has already been downloaded and will be skipped", modUrl.Game, modUrl.ModId, modUrl.FileId);
+                    // Asking for it again from a game's page makes it that game's file too.
+                    var acquisition = AcquisitionFor();
+                    foreach (var item in items) await library.Adopt(item.AsLibraryItem(), acquisition);
+                    _eventBus.Send(new CliMessages.ModDownloadFailed(new FailureReason.AlreadyExists(items.First().AsLibraryItem().Name)));
+                    return;
+                }
+
+                var game = GetManagedGameFor(domain);
+                if (game is null)
+                {
+                    _logger.LogWarning("Mod download aborted: {Game} is not a managed game", modUrl.Game);
+                    _eventBus.Send(new CliMessages.ModDownloadFailed(new FailureReason.GameNotManaged(modUrl.Game)));
+                    return;
+                }
+            }
+
+            var temporaryFileManager = _serviceProvider.GetRequiredService<TemporaryFileManager>();
+
+            _eventBus.Send(new CliMessages.ModDownloadStarted());
+
             await using var destination = temporaryFileManager.CreateFile();
             var downloadJob = await nexusModsLibrary.CreateDownloadJob(destination, modUrl, cancellationToken: cancel);
 
-            libraryFile = await library.AddDownload(downloadJob, AcquisitionFor());
-            
-            _eventBus.Send(new CliMessages.ModDownloadSucceeded(libraryFile.Value.AsLibraryItem()));
+            var libraryFile = await library.AddDownload(downloadJob, AcquisitionFor());
+
+            _eventBus.Send(new CliMessages.ModDownloadSucceeded(libraryFile.AsLibraryItem()));
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
             // User-initiated cancellation should not be treated as an error
             _logger.LogInformation("Mod download cancelled by user for {Game}/{ModId}/{FileId}", modUrl.Game, modUrl.ModId, modUrl.FileId);
-            // Don't rethrow TaskCanceledException for user-initiated cancellations
+            // Don't rethrow OperationCanceledException for user-initiated cancellations
             // Don't send ModDownloadFailed event for user-initiated cancellations
         }
         catch (Exception e)
@@ -249,15 +255,11 @@ public class NxmIpcProtocolHandler : IIpcProtocolHandler
             throw;
         }
     }
-    
-    
+
     private GameInstallation? GetManagedGameFor(GameDomain domain)
     {
         var gameId = _cache[domain];
-        var managedGames = new ManagedGames(
-            _serviceProvider.GetRequiredService<IGameRegistry>(),
-            _serviceProvider.GetRequiredService<IConnection>(),
-            _serviceProvider.GetRequiredService<ISynchronizerService>());
+        var managedGames = _managedGames ?? _serviceProvider.GetRequiredService<ManagedGames>();
         return managedGames
             .Candidates(game => game.NexusModsGameId == gameId)
             .FirstOrDefault()?.Installation;
