@@ -176,6 +176,25 @@ public class PluginOrderValidationTests
     }
 
     [Fact]
+    public void ALaterBlueprintMasterDoesNotHideAnUnrepresentedNonBlueprintHoist()
+    {
+        var entries = new[]
+        {
+            Esm("M.esm", masters: ["BP.esm", "Late.esp"]),
+            Esp("Late.esp"),
+            Blueprint("BP.esm"),
+        };
+
+        var error = Validate(Names("M.esm", "Late.esp", "BP.esm"), entries);
+
+        error.Should().NotBeNull();
+        error!.Kind.Should().Be(PluginOrderErrorKind.UnrepresentedHoist);
+        error.Plugin.Should().Be("Late.esp");
+        error.Other.Should().Be("M.esm");
+        ResolverOutputValidates(entries);
+    }
+
+    [Fact]
     public void AnEarlyLoaderOutOfPlaceIsAnError()
     {
         var entries = new[] { Esm("Skyrim.esm", early: 0), Esm("Update.esm", early: 1) };

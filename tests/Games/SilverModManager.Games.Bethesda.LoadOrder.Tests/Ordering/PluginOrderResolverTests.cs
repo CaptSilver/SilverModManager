@@ -221,4 +221,15 @@ public class PluginOrderResolverTests
 
         ResolveValid(entries).Should().Equal("A.esp", "First.esm", "B.esp", "Second.esm");
     }
+
+    [Fact]
+    public void MultiplePluginsHoistedAheadOfTheSameMasterKeepTheirRelativeOrder()
+    {
+        var entries = Indexed(
+            Esm("M.esm", masters: ["A.esp", "B.esp"]),
+            Esp("A.esp"),
+            Esp("B.esp", masters: ["A.esp"]));
+
+        ResolveValid(entries).Should().Equal("A.esp", "B.esp", "M.esm");
+    }
 }

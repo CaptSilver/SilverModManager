@@ -131,7 +131,6 @@ public static class PluginOrderValidation
                     // A non-blueprint plugin may depend on a blueprint plugin that loads after it.
                     if (plugin.IsBlueprintMaster || !found.IsBlueprintMaster)
                         return new PluginOrderValidationError(PluginOrderErrorKind.UnrepresentedHoist, found.Name, plugin.Name);
-                    break;
                 }
             }
 

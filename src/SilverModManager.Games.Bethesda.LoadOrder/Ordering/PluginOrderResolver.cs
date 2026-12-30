@@ -132,7 +132,7 @@ public static class PluginOrderResolver
     private static void MoveElements<T>(List<T> list, SortedDictionary<int, int> fromTo)
     {
         // Moves go earliest source first, so a source index is never disturbed by an earlier move, but a
-        // destination can be: moving an element from after it to before it shifts it up by one.
+        // destination can be: inserting a later element at or before it shifts it up by one.
         var pending = fromTo.ToList();
         for (var i = 0; i < pending.Count; i++)
         {
@@ -143,7 +143,7 @@ public static class PluginOrderResolver
 
             for (var j = i + 1; j < pending.Count; j++)
             {
-                if (pending[j].Value < from && pending[j].Value > to)
+                if (pending[j].Value < from && pending[j].Value >= to)
                     pending[j] = new KeyValuePair<int, int>(pending[j].Key, pending[j].Value + 1);
             }
         }
