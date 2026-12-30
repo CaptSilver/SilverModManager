@@ -1,10 +1,13 @@
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.MnemonicDB.Abstractions.BuiltInEntities;
+using SilverModManager.MnemonicDB.Abstractions.DatomIterators;
 using SilverModManager.MnemonicDB.Abstractions.ElementComparers;
 using SilverModManager.MnemonicDB.Abstractions.IndexSegments;
+using SilverModManager.MnemonicDB.Abstractions.Internals;
 using SilverModManager.MnemonicDB.Abstractions.Query;
 using SilverModManager.MnemonicDB.Storage;
 using SilverModManager.MnemonicDB.Storage.Abstractions;
@@ -34,8 +37,27 @@ internal class SimpleMigration : AInternalFn
     
     public override void Execute(DatomStore store)
     {
-        var batch = store.Backend.CreateBatch();
         var cache = store.AttributeCache;
+
+        // Validate every declared attribute before writing anything so a type mismatch
+        // on a later attribute cannot leave earlier index changes committed on disk.
+        foreach (var attribute in _declaredAttributes)
+        {
+            if (InternalNamespaces.Contains(attribute.Id.Namespace))
+                continue;
+
+            if (!cache.TryGetAttributeId(attribute.Id, out var aid))
+                continue;
+
+            var storedType = cache.GetValueTag(aid);
+            if (storedType != attribute.LowLevelType)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot convert types for attribute {attribute.Id} from stored {storedType} to declared {attribute.LowLevelType}, write a manual migration");
+            }
+        }
+
+        using var batch = store.Backend.CreateBatch();
         using var builder = new IndexSegmentBuilder(cache);
         var madeChanges = false;
         foreach (var attribute in _declaredAttributes)
@@ -54,15 +76,10 @@ internal class SimpleMigration : AInternalFn
             if (cache.IsIndexed(aid) != attribute.IsIndexed)
             {
                 if (attribute.IsIndexed)
-                    AddIndex(store, aid, batch, attribute.IndexedFlags);
+                    AddIndex(store, aid, batch, builder, attribute.IndexedFlags);
                 else
-                    RemoveIndex(store, aid, batch, attribute.IndexedFlags);
+                    RemoveIndex(store, aid, batch, builder, attribute.IndexedFlags);
                 madeChanges = true;
-            }
-            
-            if (cache.GetValueTag(aid) != attribute.LowLevelType)
-            {
-                throw new Exception("Cannot convert types, write a manual migration");
             }
         }
 
@@ -91,46 +108,71 @@ internal class SimpleMigration : AInternalFn
     }
 
     /// <summary>
-    /// Remove add indexed datoms for a specific attribute
+    /// Populate AVET indexes for a newly indexed attribute and queue its Indexed flag update in the shared batch.
     /// </summary>
-    internal static void AddIndex(DatomStore store, AttributeId id, IWriteBatch batch, IndexedFlags newFlags)
+    internal static void AddIndex(DatomStore store, AttributeId id, IWriteBatch batch, in IndexSegmentBuilder builder, IndexedFlags newFlags)
     {
         foreach (var datom in store.CurrentSnapshot.Datoms(SliceDescriptor.Create(id)))
         {
             batch.Add(IndexType.AVETCurrent, datom);
         }
-        
-        foreach (var datom in store.CurrentSnapshot.Datoms(SliceDescriptor.Create(id)))
+
+        foreach (var datom in store.CurrentSnapshot.Datoms(new AttributeHistorySlice(id)))
         {
             batch.Add(IndexType.AVETHistory, datom);
         }
-        
-        using var builder = new IndexSegmentBuilder(store.AttributeCache);
+
         builder.Add(EntityId.From(id.Value), AttributeDefinition.Indexed, newFlags);
-        var built = builder.Build();
-        
-        store.LogDatoms(batch, built);
     }
 
     /// <summary>
-    /// Remove the indexed datoms for a specific attribute
+    /// Remove the indexed datoms for a specific attribute and queue its Indexed flag update in the shared batch.
     /// </summary>
-    internal static void RemoveIndex(DatomStore store, AttributeId id, IWriteBatch batch, IndexedFlags newFlags)
+    internal static void RemoveIndex(DatomStore store, AttributeId id, IWriteBatch batch, in IndexSegmentBuilder builder, IndexedFlags newFlags)
     {
         foreach (var datom in store.CurrentSnapshot.Datoms(SliceDescriptor.Create(id)))
         {
             batch.Delete(IndexType.AVETCurrent, datom);
+            batch.Delete(IndexType.AVETHistory, datom);
         }
-        
-        foreach (var datom in store.CurrentSnapshot.Datoms(SliceDescriptor.Create(id)))
+
+        foreach (var datom in store.CurrentSnapshot.Datoms(new AttributeHistorySlice(id)))
         {
             batch.Delete(IndexType.AVETHistory, datom);
         }
-        
-        using var builder = new IndexSegmentBuilder(store.AttributeCache);
+
         builder.Add(EntityId.From(id.Value), AttributeDefinition.Indexed, newFlags);
-        var built = builder.Build();
-        
-        store.LogDatoms(batch, built);
+    }
+
+    /// <summary>
+    /// Reads AEVTHistory directly for one attribute so AddIndex only copies retracted history pairs
+    /// into AVETHistory and never duplicates live current datoms.
+    /// </summary>
+    private readonly struct AttributeHistorySlice(AttributeId attrId) : ISliceDescriptor
+    {
+        public void Reset<T>(T iterator, bool useHistory) where T : ILowLevelIterator, allows ref struct
+        {
+            var prefix = new KeyPrefix(EntityId.MinValueNoPartition, attrId, TxId.MinValue, false, ValueTag.Null, IndexType.AEVTHistory);
+            var spanTo = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(in prefix, 1));
+            iterator.SeekTo(spanTo);
+        }
+
+        public void MoveNext<T>(T iterator) where T : ILowLevelIterator, allows ref struct
+        {
+            iterator.Next();
+        }
+
+        public bool ShouldContinue(ReadOnlySpan<byte> keySpan, bool useHistory)
+        {
+            var prefix = KeyPrefix.Read(keySpan);
+            return prefix.A == attrId && prefix.Index == IndexType.AEVTHistory;
+        }
+
+        public void Deconstruct(out Datom from, out Datom to, out bool isReversed)
+        {
+            from = new Datom(new KeyPrefix(EntityId.MinValueNoPartition, attrId, TxId.MinValue, false, ValueTag.Null, IndexType.AEVTHistory), ReadOnlyMemory<byte>.Empty);
+            to = new Datom(new KeyPrefix(EntityId.MaxValueNoPartition, attrId, TxId.MaxValue, false, ValueTag.Null, IndexType.AEVTHistory), ReadOnlyMemory<byte>.Empty);
+            isReversed = false;
+        }
     }
 }

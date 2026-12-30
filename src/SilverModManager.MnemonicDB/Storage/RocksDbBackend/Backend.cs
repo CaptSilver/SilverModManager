@@ -305,6 +305,21 @@ public class Backend : IStoreBackend
     }
 
     /// <summary>
+    /// Releases a native snapshot from <see cref="GetSnapshot"/>. Once the database is closing or closed the
+    /// snapshot is left alone: closing the database frees its remaining snapshots, and releasing one after
+    /// the database is gone would run native code on freed memory.
+    /// </summary>
+    internal void ReleaseSnapshot(RocksDbSharp.Snapshot snapshot)
+    {
+        if (_dbClosed) return;
+        UseLease lease;
+        try { lease = BeginUse(); }
+        catch (ObjectDisposedException) { return; }
+
+        using (lease) snapshot.Dispose();
+    }
+
+    /// <summary>
     /// Flushes all the logs to disk, and performs a compaction, recommended if you want to archive the database
     /// and move it somewhere else.
     /// </summary>

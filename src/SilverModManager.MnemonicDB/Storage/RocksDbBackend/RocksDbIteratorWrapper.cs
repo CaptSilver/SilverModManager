@@ -18,38 +18,52 @@ internal struct RocksDbIteratorWrapper : ILowLevelIterator, IRefDatomPeekingEnum
     private bool _started;
     private readonly Iterator _iterator;
     private readonly Backend _backend;
+    // Keeps the owning Snapshot reachable until the native iterator is released so the snapshot's
+    // finalizer cannot call rocksdb_release_snapshot while this iterator still points at it.
+    private readonly Snapshot? _snapshot;
 
-    public RocksDbIteratorWrapper(Backend backend, Iterator iterator)
+    public RocksDbIteratorWrapper(Backend backend, Iterator iterator, Snapshot? snapshot = null)
     {
         _backend = backend;
         _iterator = iterator;
+        _snapshot = snapshot;
         _started = false;
     }
 
-    public void Dispose() => 
+    public void Dispose()
+    {
         _backend.ReleaseIterator(_iterator);
+        GC.KeepAlive(_snapshot);
+    }
 
     public unsafe bool MoveNext<TSliceDescriptor>(TSliceDescriptor descriptor, bool useHistory = false) 
         where TSliceDescriptor : ISliceDescriptor, allows ref struct
     {
-        using var lease = _backend.BeginUse();
-        if (_started == false)
+        try
         {
-            descriptor.Reset(this, useHistory);
-            _started = true;
+            using var lease = _backend.BeginUse();
+            if (_started == false)
+            {
+                descriptor.Reset(this, useHistory);
+                _started = true;
+            }
+            else
+            {
+                descriptor.MoveNext(this);
+            }
+                
+            if (_iterator.Valid())
+            {
+                var kPtr = Native.Instance.rocksdb_iter_key(_iterator.Handle, out var kLen);
+                _key = CopyOut(ref _keyBuffer, (byte*)kPtr, (int)kLen);
+                return descriptor.ShouldContinue(_key.Span, useHistory);
+            }
+            return false;
         }
-        else
+        finally
         {
-            descriptor.MoveNext(this);
+            GC.KeepAlive(_snapshot);
         }
-            
-        if (_iterator.Valid())
-        {
-            var kPtr = Native.Instance.rocksdb_iter_key(_iterator.Handle, out var kLen);
-            _key = CopyOut(ref _keyBuffer, (byte*)kPtr, (int)kLen);
-            return descriptor.ShouldContinue(_key.Span, useHistory);
-        }
-        return false;
     }
 
 
@@ -61,9 +75,16 @@ internal struct RocksDbIteratorWrapper : ILowLevelIterator, IRefDatomPeekingEnum
     {
         get 
         {
-            using var lease = _backend.BeginUse();
-            var vPtr = Native.Instance.rocksdb_iter_value(_iterator.Handle, out var vLen);
-            return CopyOut(ref _valueBuffer, (byte*)vPtr, (int)vLen);
+            try
+            {
+                using var lease = _backend.BeginUse();
+                var vPtr = Native.Instance.rocksdb_iter_value(_iterator.Handle, out var vLen);
+                return CopyOut(ref _valueBuffer, (byte*)vPtr, (int)vLen);
+            }
+            finally
+            {
+                GC.KeepAlive(_snapshot);
+            }
         }
     }
 
@@ -84,29 +105,57 @@ internal struct RocksDbIteratorWrapper : ILowLevelIterator, IRefDatomPeekingEnum
 
     public void SeekTo(ReadOnlySpan<byte> span)
     {
-        using var lease = _backend.BeginUse();
-        _iterator.Seek(span);
+        try
+        {
+            using var lease = _backend.BeginUse();
+            _iterator.Seek(span);
+        }
+        finally
+        {
+            GC.KeepAlive(_snapshot);
+        }
     }
 
     public void SeekToPrev(ReadOnlySpan<byte> span)
     {
-        using var lease = _backend.BeginUse();
-        _iterator.Seek(span);
-        if (!_iterator.Valid())
-            _iterator.SeekToLast();
-        else
-            _iterator.Prev();
+        try
+        {
+            using var lease = _backend.BeginUse();
+            _iterator.Seek(span);
+            if (!_iterator.Valid())
+                _iterator.SeekToLast();
+            else
+                _iterator.Prev();
+        }
+        finally
+        {
+            GC.KeepAlive(_snapshot);
+        }
     }
 
     public void Next()
     {
-        using var lease = _backend.BeginUse();
-        _iterator.Next();
+        try
+        {
+            using var lease = _backend.BeginUse();
+            _iterator.Next();
+        }
+        finally
+        {
+            GC.KeepAlive(_snapshot);
+        }
     }
 
     public void Prev()
     {
-        using var lease = _backend.BeginUse();
-        _iterator.Prev();
+        try
+        {
+            using var lease = _backend.BeginUse();
+            _iterator.Prev();
+        }
+        finally
+        {
+            GC.KeepAlive(_snapshot);
+        }
     }
 }

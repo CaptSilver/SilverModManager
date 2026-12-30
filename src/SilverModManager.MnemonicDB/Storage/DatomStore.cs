@@ -436,11 +436,14 @@ public sealed partial class DatomStore : IDatomStore
     internal void LogDatoms<TSource>(IWriteBatch batch, TSource datoms,  bool advanceTx = false)
         where TSource : IEnumerable<Datom>
     {
+        _currentUniqueDatoms.Clear();
         foreach (var datom in datoms)
             LogDatom(in datom, batch);
         
         if (advanceTx) 
             LogTx(batch);
+
+        CheckForUniqueViolations();
         
         batch.Commit();
         
@@ -448,6 +451,7 @@ public sealed partial class DatomStore : IDatomStore
         if (advanceTx)
             _asOfTx = _thisTx;
         
+        _avCache.Clear();
         // Update the snapshot
         CurrentSnapshot = Backend.GetSnapshot();
     }

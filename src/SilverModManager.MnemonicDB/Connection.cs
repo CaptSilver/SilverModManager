@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reactive.Linq;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -585,33 +586,46 @@ public sealed class Connection : IConnection
 
     private void Bootstrap(bool readOnlyMode)
     {
-        try
+        var initialSnapshot = _store.GetSnapshot();
+        var initialDb = initialSnapshot.MakeDb(TxId, AttributeCache, this);
+        initialDb.Connection = this;
+        AttributeCache.Reset(initialDb);
+        initialDb.Analyze(null, _analyzers);
+
+        var declaredAttributes = AttributeResolver.DefinedAttributes.OrderBy(a => a.Id.Id).ToArray();
+        _dbStream.OnNext(initialDb);
+
+        if (!readOnlyMode)
         {
-            var initialSnapshot = _store.GetSnapshot();
-            var initialDb = initialSnapshot.MakeDb(TxId, AttributeCache, this);
-            initialDb.Connection = this;
-            AttributeCache.Reset(initialDb);
-            initialDb.Analyze(null, _analyzers);
-            
-            var declaredAttributes = AttributeResolver.DefinedAttributes.OrderBy(a => a.Id.Id).ToArray();
-            _dbStream.OnNext(initialDb);
-            
-            _eventThread = new Thread(ProcessEvents)
+            try
             {
-                Name = "MnemonicDB: Event Thread",
-                IsBackground = true
-            };
-            _eventThread.Start();
-            
-            if (!readOnlyMode)
                 _store.Transact(new SimpleMigration(declaredAttributes));
-            
-            _dbStreamDisposable = ProcessUpdates(_store.TxLog);
+            }
+            catch (AggregateException ex) when (ex.InnerExceptions.Count == 1)
+            {
+                var inner = ex.InnerExceptions[0];
+                _logger.LogError(inner, "Failed to migrate attributes");
+                _pendingEvents.Dispose();
+                _cts.Dispose();
+                ExceptionDispatchInfo.Capture(inner).Throw();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to migrate attributes");
+                _pendingEvents.Dispose();
+                _cts.Dispose();
+                throw;
+            }
         }
-        catch (Exception ex)
+
+        _eventThread = new Thread(ProcessEvents)
         {
-            _logger.LogError(ex, "Failed to add missing attributes");
-        }
+            Name = "MnemonicDB: Event Thread",
+            IsBackground = true
+        };
+        _eventThread.Start();
+
+        _dbStreamDisposable = ProcessUpdates(_store.TxLog);
     }
     
     private bool _isDisposed;
