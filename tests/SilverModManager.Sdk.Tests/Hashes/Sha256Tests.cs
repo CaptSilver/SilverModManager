@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using FluentAssertions;
 using SilverModManager.Sdk.Hashes;
 
@@ -7,6 +8,67 @@ namespace SilverModManager.Sdk.Tests.Hashes;
 public class Sha256Tests
 {
     private static readonly string KnownHex = Convert.ToHexString(SHA256.HashData("abc"u8)).ToLowerInvariant();
+
+    [Fact]
+    public void FromHex_ValidInput_MatchesBytes()
+    {
+        var expectedBytes = Convert.FromHexString(KnownHex);
+        var lower = Sha256Value.FromHex(KnownHex);
+        var upper = Sha256Value.FromHex(KnownHex.ToUpperInvariant());
+
+        lower.AsSpan().ToArray().Should().Equal(expectedBytes);
+        upper.Should().Be(lower);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("ba7816bf")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a")]
+    [InlineData("zz7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad00")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015adzz")]
+    public void FromHex_InvalidInput_ThrowsArgumentException(string input)
+    {
+        FluentActions.Invoking(() => Sha256Value.FromHex(input))
+            .Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Json_RoundTrip()
+    {
+        var value = Sha256Value.FromHex(KnownHex);
+
+        var json = JsonSerializer.Serialize(value);
+        var deserialized = JsonSerializer.Deserialize<Sha256Value>(json);
+
+        deserialized.Should().Be(value);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("ba7816bf")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a")]
+    [InlineData("zz7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad00")]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015adzz")]
+    public void Json_InvalidHex_ThrowsJsonException(string input)
+    {
+        var json = JsonSerializer.Serialize(input);
+        FluentActions.Invoking(() => JsonSerializer.Deserialize<Sha256Value>(json))
+            .Should().Throw<JsonException>();
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("12345")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    public void Json_NonStringToken_ThrowsJsonException(string json)
+    {
+        FluentActions.Invoking(() => JsonSerializer.Deserialize<Sha256Value>(json))
+            .Should().Throw<JsonException>();
+    }
 
     [Fact]
     public void UppercaseHexParsesToTheSameValue()

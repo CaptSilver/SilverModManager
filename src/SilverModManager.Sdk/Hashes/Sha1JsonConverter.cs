@@ -8,10 +8,14 @@ internal class Sha1JsonConverter : JsonConverter<Sha1Value>
 {
     public override Sha1Value Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        var hex = reader.GetString();
-        if (hex is null) throw new JsonException();
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"Expected string token for SHA-1 value, got {reader.TokenType}.");
 
-        return Sha1Value.FromHex(hex);
+        var hex = reader.GetString();
+        if (hex is null || !Sha1Value.TryParse(hex, out var value))
+            throw new JsonException($"Invalid SHA-1 hex string: expected {Sha1Value.HexStringSize} hex characters.");
+
+        return value;
     }
 
     public override void Write(Utf8JsonWriter writer, Sha1Value value, JsonSerializerOptions options)

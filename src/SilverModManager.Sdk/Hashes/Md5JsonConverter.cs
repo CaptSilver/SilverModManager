@@ -8,10 +8,14 @@ internal class Md5JsonConverter : JsonConverter<Md5Value>
 {
     public override Md5Value Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        var hex = reader.GetString();
-        if (hex is null) throw new JsonException();
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"Expected string token for MD5 value, got {reader.TokenType}.");
 
-        return Md5Value.FromHex(hex);
+        var hex = reader.GetString();
+        if (hex is null || !Md5Value.TryParse(hex, out var value))
+            throw new JsonException($"Invalid MD5 hex string: expected {Md5Value.HexStringSize} hex characters.");
+
+        return value;
     }
 
     public override void Write(Utf8JsonWriter writer, Md5Value value, JsonSerializerOptions options)

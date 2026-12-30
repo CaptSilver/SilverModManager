@@ -8,10 +8,14 @@ internal class Sha256JsonConverter : JsonConverter<Sha256Value>
 {
     public override Sha256Value Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        var hex = reader.GetString();
-        if (hex is null) throw new JsonException();
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"Expected string token for SHA-256 value, got {reader.TokenType}.");
 
-        return Sha256Value.FromHex(hex);
+        var hex = reader.GetString();
+        if (hex is null || !Sha256Value.TryParse(hex, out var value))
+            throw new JsonException($"Invalid SHA-256 hex string: expected {Sha256Value.HexStringSize} hex characters.");
+
+        return value;
     }
 
     public override void Write(Utf8JsonWriter writer, Sha256Value value, JsonSerializerOptions options)

@@ -20,6 +20,33 @@ public class Crc32Tests
         wrapper2.Should().NotBeNull();
         wrapper2!.Value.Should().Be(value);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("B0AB")]
+    [InlineData("B0AB256")]
+    [InlineData("ZZZZZZZZ")]
+    [InlineData("B0AB256G")]
+    [InlineData("B0AB256A00")]
+    [InlineData("B0AB256Azz")]
+    public void Deserialize_InvalidHex_ThrowsJsonException(string input)
+    {
+        var json = $$"""{ "Value": {{JsonSerializer.Serialize(input)}} }""";
+        FluentActions.Invoking(() => JsonSerializer.Deserialize<Wrapper>(json))
+            .Should().Throw<JsonException>();
+    }
+
+    [Theory]
+    [InlineData("""{ "Value": null }""")]
+    [InlineData("""{ "Value": 12345 }""")]
+    [InlineData("""{ "Value": true }""")]
+    [InlineData("""{ "Value": {} }""")]
+    [InlineData("""{ "Value": [] }""")]
+    public void Deserialize_NonStringToken_ThrowsJsonException(string json)
+    {
+        FluentActions.Invoking(() => JsonSerializer.Deserialize<Wrapper>(json))
+            .Should().Throw<JsonException>();
+    }
 }
 
 file class Wrapper

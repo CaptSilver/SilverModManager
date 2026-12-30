@@ -68,16 +68,28 @@ public readonly struct Md5Value : IEquatable<Md5Value>
     /// </summary>
     public static Md5Value FromHex(ReadOnlySpan<char> input)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(input.Length, HexStringSize, nameof(input));
-        var slice = input[..(Size * 2)];
-    
+        ArgumentOutOfRangeException.ThrowIfNotEqual(input.Length, HexStringSize, nameof(input));
+
         var array = new InlineArray();
         var span = array.AsSpan();
-    
-        var status = Convert.FromHexString(slice, span, out _, out _);
+
+        var status = Convert.FromHexString(input, span, out _, out _);
         if (status != OperationStatus.Done) throw new ArgumentException($"Failed to convert from hex: status={status},input=`{input.ToString()}`", nameof(input));
-    
+
         return new Md5Value(array);
+    }
+
+    internal static bool TryParse(ReadOnlySpan<char> input, out Md5Value value)
+    {
+        value = default;
+        if (input.Length != HexStringSize) return false;
+
+        var array = new InlineArray();
+        var status = Convert.FromHexString(input, array.AsSpan(), out _, out _);
+        if (status != OperationStatus.Done) return false;
+
+        value = new Md5Value(array);
+        return true;
     }
     
     /// <summary>

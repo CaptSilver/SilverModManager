@@ -15,13 +15,18 @@ internal class Crc32JsonConverter : JsonConverter<Crc32Value>
 {
     public override Crc32Value Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"Expected string token for CRC32 value, got {reader.TokenType}.");
+
         var input = reader.GetString();
-        if (input is null) throw new JsonException();
+        if (input is null || input.Length != sizeof(uint) * 2)
+            throw new JsonException($"Invalid CRC32 hex string: expected {sizeof(uint) * 2} hex characters.");
 
         Span<byte> bytes = stackalloc byte[sizeof(uint)];
 
         var status = Convert.FromHexString(input, bytes, out _, out _);
-        Debug.Assert(status == OperationStatus.Done);
+        if (status != OperationStatus.Done)
+            throw new JsonException($"Invalid CRC32 hex string: status={status}.");
 
         var value = BinaryPrimitives.ReadUInt32BigEndian(bytes);
         return Crc32Value.From(value);

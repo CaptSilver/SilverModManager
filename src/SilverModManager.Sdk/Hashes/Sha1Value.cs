@@ -50,16 +50,28 @@ public readonly struct Sha1Value : IEquatable<Sha1Value>
     /// </summary>
     public static Sha1Value FromHex(ReadOnlySpan<char> input)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(input.Length, HexStringSize, nameof(input));
-        var slice = input[..(Size * 2)];
+        ArgumentOutOfRangeException.ThrowIfNotEqual(input.Length, HexStringSize, nameof(input));
 
         var array = new InlineArray();
         var span = array.AsSpan();
 
-        var status = Convert.FromHexString(slice, span, out _, out _);
+        var status = Convert.FromHexString(input, span, out _, out _);
         if (status != OperationStatus.Done) throw new ArgumentException($"Failed to convert from hex: status={status},input=`{input.ToString()}`", nameof(input));
 
         return new Sha1Value(array);
+    }
+
+    internal static bool TryParse(ReadOnlySpan<char> input, out Sha1Value value)
+    {
+        value = default;
+        if (input.Length != HexStringSize) return false;
+
+        var array = new InlineArray();
+        var status = Convert.FromHexString(input, array.AsSpan(), out _, out _);
+        if (status != OperationStatus.Done) return false;
+
+        value = new Sha1Value(array);
+        return true;
     }
 
     /// <summary>

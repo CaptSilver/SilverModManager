@@ -50,13 +50,12 @@ public readonly struct Sha256Value : IEquatable<Sha256Value>
     /// </summary>
     public static Sha256Value FromHex(ReadOnlySpan<char> input)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(input.Length, HexStringSize, nameof(input));
-        var slice = input[..(Size * 2)];
+        ArgumentOutOfRangeException.ThrowIfNotEqual(input.Length, HexStringSize, nameof(input));
 
         var array = new InlineArray();
         var span = array.AsSpan();
 
-        var status = Convert.FromHexString(slice, span, out _, out _);
+        var status = Convert.FromHexString(input, span, out _, out _);
         if (status != OperationStatus.Done) throw new ArgumentException($"Failed to convert from hex: status={status},input=`{input.ToString()}`", nameof(input));
 
         return new Sha256Value(array);
