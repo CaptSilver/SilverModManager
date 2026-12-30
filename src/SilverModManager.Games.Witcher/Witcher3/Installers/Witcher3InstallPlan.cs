@@ -104,12 +104,7 @@ internal static class Witcher3InstallPlan
         if (wrappers.Length > 1) return Variants(VariantNames(wrappers.Select(w => new[] { w }).ToArray()));
 
         var placements = new List<Placement>();
-        var taken = new HashSet<GamePath>();
-        void Place(string source, string target)
-        {
-            var gamePath = Target(target);
-            if (taken.Add(gamePath)) placements.Add(new Placement(source, gamePath));
-        }
+        void Place(string source, string target) => placements.Add(new Placement(source, Target(target)));
 
         // A mod that ships a backup of the vanilla menu file next to its own would otherwise win by archive order.
         var menuXmls = MenuXmls(paths);

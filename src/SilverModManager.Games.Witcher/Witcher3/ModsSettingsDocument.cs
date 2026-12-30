@@ -50,7 +50,7 @@ public static class ModsSettingsDocument
             if (folder is not null) sections.Add(new Section(folder, enabled, priority));
         }
 
-        foreach (var raw in text.Split('\n'))
+        foreach (var raw in text.TrimStart('\uFEFF').Split('\n'))
         {
             var line = raw.Trim();
             if (line.Length == 0 || line[0] is ';' or '#') continue;
@@ -84,6 +84,7 @@ public static class ModsSettingsDocument
     public static bool CanParse(string text)
     {
         if (text.Contains('\0')) return false;
+        text = text.TrimStart('\uFEFF');
         if (text.AsSpan().Trim().IsEmpty) return true;
 
         return text.Split('\n').Select(line => line.Trim()).Any(line => line.Length > 1 && line[0] == '[' && line[^1] == ']');

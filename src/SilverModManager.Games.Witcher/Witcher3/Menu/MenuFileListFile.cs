@@ -1,5 +1,6 @@
 using System.Text;
 using SilverModManager.Abstractions.Loadouts.Synchronizers;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Rules;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Loadouts;
@@ -22,7 +23,7 @@ public sealed class MenuFileListFile(bool dx12) : IIntrinsicFileRenderedFromLoad
     public async Task Write(Stream stream, Loadout.ReadOnly loadout, Dictionary<GamePath, SyncNode> syncTree)
     {
         var names = syncTree
-            .Where(entry => entry.Value.HaveLoadout || entry.Value.HaveDisk)
+            .Where(entry => entry.Value.HaveLoadout || (entry.Value.HaveDisk && !entry.Value.Actions.HasFlag(Actions.DeleteFromDisk)))
             .Select(entry => MenuXmlPaths.NameOf(entry.Key))
             .OfType<string>()
             .Where(IsListed)

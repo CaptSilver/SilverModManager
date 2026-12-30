@@ -477,6 +477,28 @@ public class Witcher3InstallerTests(ITestOutputHelper outputHelper) : AWitcher3A
     }
 
     [Fact]
+    public void MenuModWithCollidingSettingsParts_IsAmbiguous()
+    {
+        var plan = Witcher3InstallPlan.Plan(
+            ["bin/config/r4game/user_config_matrix/pc/x.xml", "OptionA/input.settings.part.txt", "OptionB/input.settings.part.txt"],
+            "Example Mod.zip");
+        Assert.NotNull(plan);
+        plan.IsAmbiguous.Should().BeTrue();
+        plan.Placements.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void MenuModWithCollidingNestedModFolders_IsAmbiguous()
+    {
+        var plan = Witcher3InstallPlan.Plan(
+            ["bin/config/r4game/user_config_matrix/pc/x.xml", "OptionA/modFoo/content/a.ws", "OptionB/modFoo/content/a.ws"],
+            "Example Mod.zip");
+        Assert.NotNull(plan);
+        plan.IsAmbiguous.Should().BeTrue();
+        plan.Placements.Should().BeEmpty();
+    }
+
+    [Fact]
     public void MixedWithOneModFolder_PutsRootScriptsWithIt()
     {
         PlanTargets("Example Mod.zip", "modOne/content/a.ws", "dlcTwo/content/b.ws", "scripts/game/c.ws")

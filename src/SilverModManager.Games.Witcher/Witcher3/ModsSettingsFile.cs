@@ -108,7 +108,7 @@ public sealed class ModsSettingsFile(IGame game, ILogger<ModsSettingsFile> logge
             .Where(expectedFolders.Contains).Distinct(comparer).ToList();
 
         // Priority order of the folders both sides have; ties keep file order.
-        var common = expected.Select(e => e.Folder).Where(disk.ContainsKey).ToList();
+        var common = expected.Select(e => e.Folder).Where(disk.ContainsKey).Distinct(comparer).ToList();
         var diskOrder = onDisk
             .Select((section, index) => (section, index))
             .OrderBy(t => t.section.Priority).ThenBy(t => t.index)
@@ -116,7 +116,10 @@ public sealed class ModsSettingsFile(IGame game, ILogger<ModsSettingsFile> logge
             .Where(folder => expectedFolders.Contains(folder))
             .Distinct(comparer)
             .ToList();
-        var reordered = common.Where(folder => diskOrder.IndexOf(folder) != common.IndexOf(folder)).ToList();
+        var diskRank = diskOrder
+            .Select((folder, index) => (folder, index))
+            .ToDictionary(t => t.folder, t => t.index, comparer);
+        var reordered = common.Where((folder, index) => diskRank[folder] != index).ToList();
 
         var parts = new List<string>();
         if (reordered.Count > 0) parts.Add($"in a different order: {string.Join(", ", reordered)}");

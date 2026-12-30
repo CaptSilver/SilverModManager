@@ -56,11 +56,20 @@ public class ModsSettingsDocumentTests
             .Select(s => (s.Folder, s.Enabled)).Should().Equal(order);
     }
 
+    [Fact]
+    public void Parse_StripsLeadingUtf8BomBeforeFirstSection()
+    {
+        ModsSettingsDocument.Parse("\uFEFF[modA]\nEnabled=0\nPriority=2\n").Should()
+            .Equal(new ModsSettingsDocument.Section("modA", false, 2));
+    }
+
     [Theory]
     [InlineData("\0\0", false)]
     [InlineData("just some words", false)]
     [InlineData("", true)]
+    [InlineData("\uFEFF", true)]
     [InlineData("[modA]\nPriority=1\n", true)]
+    [InlineData("\uFEFF[modA]\nPriority=1\n", true)]
     public void CanParse_RejectsWhatIsNotAnIniFile(string text, bool expected) =>
         ModsSettingsDocument.CanParse(text).Should().Be(expected);
 }

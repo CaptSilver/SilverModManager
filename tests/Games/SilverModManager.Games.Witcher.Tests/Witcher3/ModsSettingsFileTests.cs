@@ -153,6 +153,30 @@ public class ModsSettingsFileTests(ITestOutputHelper helper)
     }
 
     [Fact]
+    public async Task Ingest_AFileDifferingOnlyInFolderCase_RecordsNoReorderNotice()
+    {
+        var loadout = await LoadoutWithOrder();
+        await AddMod(loadout, "Alpha", 2, "Mods/modAlpha/a.ws");
+        await AddMod(loadout, "Beta", 1, "Mods/modBeta/b.ws");
+
+        await Ingest(loadout, "[mod0000_MergedFiles]\nEnabled=1\nPriority=1\n[ModAlpha]\nEnabled=1\nPriority=2\n[ModBeta]\nEnabled=1\nPriority=3\n");
+
+        Notices().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Ingest_AReorderedFileWithDifferentFolderCase_StillRecordsReorderNotice()
+    {
+        var loadout = await LoadoutWithOrder();
+        await AddMod(loadout, "Alpha", 2, "Mods/modAlpha/a.ws");
+        await AddMod(loadout, "Beta", 1, "Mods/modBeta/b.ws");
+
+        await Ingest(loadout, "[mod0000_MergedFiles]\nEnabled=1\nPriority=1\n[ModBeta]\nEnabled=1\nPriority=2\n[ModAlpha]\nEnabled=1\nPriority=3\n");
+
+        Notices().Should().ContainSingle().Which.Summary.Should().Contain("in a different order: modAlpha, modBeta");
+    }
+
+    [Fact]
     public async Task Ingest_WithoutAPreviousWrite_RecordsNothing()
     {
         var loadout = await LoadoutWithOrder();
@@ -264,6 +288,29 @@ public class ModsSettingsFileTests(ITestOutputHelper helper)
         var bytes = await ((IIntrinsicFileWithReset)File(Fresh(loadout))).RenderForReset(Fresh(loadout), new Dictionary<GamePath, SyncNode>());
 
         bytes.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RenderForReset_WithUtf8Bom_KeepsTheFirstSection()
+    {
+        var loadout = await LoadoutWithOrder();
+        var path = Fresh(loadout).InstallationInstance.Locations.ToAbsolutePath(WitcherConstants.W3ModsSettings);
+        path.Parent.CreateDirectory();
+        await path.WriteAllBytesAsync([
+            .. Encoding.UTF8.GetPreamble(),
+            .. new UTF8Encoding(false).GetBytes("[modGame]\nEnabled=0\nPriority=1\n[modApp]\nEnabled=1\nPriority=2\n"),
+        ]);
+        var desired = new Dictionary<GamePath, SyncNode>
+        {
+            [new GamePath(LocationId.Game, "Mods/modGame/g.ws")] = new() { Loadout = new SyncNodePart { Identity = FileIdentity.XxHash3(Hash.From(1)), Size = NexusMods.Paths.Size.From(1), LastModifiedTicks = 0 } },
+            [new GamePath(LocationId.Game, "Mods/modApp/a.ws")] = new() { Disk = new SyncNodePart { Identity = FileIdentity.XxHash3(Hash.From(2)), Size = NexusMods.Paths.Size.From(1), LastModifiedTicks = 0 } },
+        };
+
+        var bytes = await ((IIntrinsicFileWithReset)File(Fresh(loadout))).RenderForReset(Fresh(loadout), desired);
+
+        Assert.NotNull(bytes);
+        var sections = ModsSettingsDocument.Parse(Encoding.UTF8.GetString(bytes));
+        sections.Select(s => (s.Folder, s.Enabled, s.Priority)).Should().Equal(("modGame", false, 1));
     }
 
     [Fact]
