@@ -20,13 +20,26 @@ namespace SilverModManager.Library;
 
 internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, LibraryFile.New>, IAsyncDisposable
 {
+    /// <summary>Maximum number of nested archive levels expanded inside a top-level archive.</summary>
+    internal const int MaxNestedArchiveDepth = 4;
+
+    /// <summary>Safety budget on cumulative bytes extracted from nested archives (top-level archives are not capped).</summary>
+    internal const long DefaultMaxNestedExtractedBytes = 4L * 1024 * 1024 * 1024;
+
     public required ITransaction Transaction { get; init; }
     public required AbsolutePath FilePath { get; init; }
     public required IAcquisitionContext Acquisition { get; init; }
+    internal long MaxNestedExtractedBytes { get; init; } = DefaultMaxNestedExtractedBytes;
     private ConcurrentBag<TemporaryPath> ExtractionDirectories { get; } = [];
     private ConcurrentBag<ArchivedFileEntry> ToArchive { get; } = [];
+    private long _nestedExtractedBytes;
 
-    public static IJobTask<AddLibraryFileJob, LibraryFile.New> Create(IServiceProvider provider, ITransaction transaction, AbsolutePath filePath, IAcquisitionContext acquisition)
+    public static IJobTask<AddLibraryFileJob, LibraryFile.New> Create(
+        IServiceProvider provider,
+        ITransaction transaction,
+        AbsolutePath filePath,
+        IAcquisitionContext acquisition,
+        long maxNestedExtractedBytes = DefaultMaxNestedExtractedBytes)
     {
         var monitor = provider.GetRequiredService<IJobMonitor>();
         var job = new AddLibraryFileJob
@@ -34,6 +47,7 @@ internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, Li
             Transaction = transaction,
             FilePath = filePath,
             Acquisition = acquisition,
+            MaxNestedExtractedBytes = maxNestedExtractedBytes,
             FileExtractor = provider.GetRequiredService<IFileExtractor>(),
             Connection = provider.GetRequiredService<IConnection>(),
             TemporaryFileManager = provider.GetRequiredService<TemporaryFileManager>(),
@@ -104,8 +118,9 @@ internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, Li
     /// Adds the file's rows, or nothing when the library already holds this top-level file (the result is then
     /// null and <see cref="ReuseHeldCopy"/> names the held one). Either way the bytes the store lacks are queued.
     /// </summary>
-    private async Task<LibraryFile.New?> AnalyzeFile(IJobContext<AddLibraryFileJob> context, AbsolutePath filePath, bool isNestedFile = false, bool recordRows = true)
+    private async Task<LibraryFile.New?> AnalyzeFile(IJobContext<AddLibraryFileJob> context, AbsolutePath filePath, int depth = 0, bool recordRows = true)
     {
+        var isNestedFile = depth > 0;
         var isArchive = isNestedFile ? await CheckIfNestedArchiveAsync(filePath) : await CheckIfArchiveAsync(filePath);
 
         var (hash, md5, sha256, xxHash64) = await HashAsync(filePath, isNestedFile: isNestedFile, cancellationToken: context.CancellationToken);
@@ -120,19 +135,34 @@ internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, Li
         AbsolutePath? extractedFolder = null;
         if (isArchive)
         {
-            var extractionFolder = TemporaryFileManager.CreateFolder();
-            // Add the temp folder for later
-            ExtractionDirectories.Add(extractionFolder);
-            try
+            if (isNestedFile && depth > MaxNestedArchiveDepth)
             {
-                await FileExtractor.ExtractAllAsync(filePath, extractionFolder, token: context.CancellationToken);
-                extractedFolder = extractionFolder.Path;
+                Logger.LogWarning(
+                    "Skipping nested archive `{File}` from `{Outer}` at depth {Depth} (limit {Limit}), adding it as a plain file",
+                    filePath.FileName, FilePath.FileName, depth, MaxNestedArchiveDepth);
             }
-            catch (Exception e) when (isNestedFile && !context.CancellationToken.IsCancellationRequested)
+            else if (isNestedFile && _nestedExtractedBytes >= MaxNestedExtractedBytes)
             {
-                // A nested archive is only a bonus listing of what is inside the download. Failing to open one
-                // must not fail the download, so it is kept as the plain file it is.
-                Logger.LogWarning(e, "Could not extract nested archive `{File}` from `{Outer}`, adding it as a plain file", filePath.FileName, FilePath.FileName);
+                Logger.LogWarning(
+                    "Skipping nested archive `{File}` from `{Outer}` after extracting {Bytes} nested bytes (limit {Limit}), adding it as a plain file",
+                    filePath.FileName, FilePath.FileName, _nestedExtractedBytes, MaxNestedExtractedBytes);
+            }
+            else
+            {
+                var extractionFolder = TemporaryFileManager.CreateFolder();
+                // Add the temp folder for later
+                ExtractionDirectories.Add(extractionFolder);
+                try
+                {
+                    await FileExtractor.ExtractAllAsync(filePath, extractionFolder, token: context.CancellationToken);
+                    extractedFolder = extractionFolder.Path;
+                }
+                catch (Exception e) when (isNestedFile && !context.CancellationToken.IsCancellationRequested)
+                {
+                    // A nested archive is only a bonus listing of what is inside the download. Failing to open one
+                    // must not fail the download, so it is kept as the plain file it is.
+                    Logger.LogWarning(e, "Could not extract nested archive `{File}` from `{Outer}`, adding it as a plain file", filePath.FileName, FilePath.FileName);
+                }
             }
         }
 
@@ -146,9 +176,20 @@ internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, Li
                     LibraryFile = libraryFile,
                 };
 
-            foreach (var extracted in folder.EnumerateFiles())
+            var extractedFiles = folder.EnumerateFiles().ToArray();
+            if (isNestedFile)
             {
-                var subFile = await AnalyzeFile(context, extracted, isNestedFile: true, recordRows: recordRows);
+                foreach (var extracted in extractedFiles)
+                {
+                    var remaining = (ulong)(long.MaxValue - _nestedExtractedBytes);
+                    var size = extracted.FileInfo.Size.Value;
+                    _nestedExtractedBytes += (long)Math.Min(size, remaining);
+                }
+            }
+
+            foreach (var extracted in extractedFiles)
+            {
+                var subFile = await AnalyzeFile(context, extracted, depth: depth + 1, recordRows: recordRows);
                 if (libraryArchive is null || subFile is null) continue;
                 var path = extracted.RelativeTo(folder);
                 _ = new LibraryArchiveFileEntry.New(Transaction, subFile.Id)
@@ -277,11 +318,21 @@ internal class AddLibraryFileJob : IJobDefinitionWithStart<AddLibraryFileJob, Li
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var directory in ExtractionDirectories)
+        List<Exception>? errors = null;
+        while (ExtractionDirectories.TryTake(out var directory))
         {
-            await directory.DisposeAsync();
+            try
+            {
+                await directory.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                errors ??= [];
+                errors.Add(ex);
+            }
         }
 
-        ExtractionDirectories.Clear();
+        if (errors is { Count: 1 }) throw errors[0];
+        if (errors is { Count: > 1 }) throw new AggregateException(errors);
     }
 }

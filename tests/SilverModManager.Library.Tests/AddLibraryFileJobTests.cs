@@ -246,6 +246,104 @@ public class AddLibraryFileJobTests(IServiceProvider serviceProvider, IConnectio
         (await store.HaveFile(innerIdentity)).Should().BeTrue("the fetch brings back the nested archive's bytes");
     }
 
+    [Fact]
+    public async Task AddingAnArchiveWithANestedArchiveCleansUpItsExtractionFolders()
+    {
+        await using var folder = temporaryFileManager.CreateFolder();
+        var innerBytes = BuildZip(("inside.txt", "nested payload"u8.ToArray()));
+        var outerPath = folder.Path.Combine("outer-cleanup.zip");
+        await File.WriteAllBytesAsync(outerPath.ToString(), BuildZip(("inner.zip", innerBytes)), TestContext.Current.CancellationToken);
+
+        var tempRoot = folder.Path.Parent;
+        var before = Directory.GetDirectories(tempRoot.ToString()).ToHashSet();
+
+        using var tx = connection.BeginTransaction();
+        var libraryFile = await AddLibraryFileJob.Create(serviceProvider, tx, outerPath, UnassignedAcquisition.Instance);
+        var result = await tx.Commit();
+
+        var leaked = Directory.GetDirectories(tempRoot.ToString()).Except(before).ToArray();
+        leaked.Should().BeEmpty("the job must dispose its extraction folders once finished");
+
+        result.Remap(libraryFile).TryGetAsLibraryArchive(out var outer).Should().BeTrue();
+        var inner = outer.Children.Should().ContainSingle().Which.AsLibraryFile();
+        inner.TryGetAsLibraryArchive(out var innerArchive).Should().BeTrue();
+        innerArchive.Children.Select(c => c.Path.ToString()).Should().Equal("inside.txt");
+    }
+
+    [Fact]
+    public async Task NestedArchivesPastTheDepthLimitAreKeptAsPlainFiles()
+    {
+        await using var folder = temporaryFileManager.CreateFolder();
+
+        // Build outer.zip -> level1.zip -> level2.zip -> level3.zip -> level4.zip -> level5.zip -> payload.txt.
+        // Depth 0 is outer.zip; levels 1..4 are expanded; level5.zip exceeds the depth cap of 4 and stays a plain file.
+        var level5Bytes = BuildZip(("payload.txt", "deep leaf"u8.ToArray()));
+        var level4Bytes = BuildZip(("level5.zip", level5Bytes));
+        var level3Bytes = BuildZip(("level4.zip", level4Bytes));
+        var level2Bytes = BuildZip(("level3.zip", level3Bytes));
+        var level1Bytes = BuildZip(("level2.zip", level2Bytes));
+        var outerPath = folder.Path.Combine("deep-nested.zip");
+        await File.WriteAllBytesAsync(outerPath.ToString(), BuildZip(("level1.zip", level1Bytes)), TestContext.Current.CancellationToken);
+
+        using var tx = connection.BeginTransaction();
+        var libraryFile = await AddLibraryFileJob.Create(serviceProvider, tx, outerPath, UnassignedAcquisition.Instance);
+        var result = await tx.Commit();
+
+        var current = result.Remap(libraryFile);
+        foreach (var expectedName in new[] { "level1.zip", "level2.zip", "level3.zip", "level4.zip" })
+        {
+            current.TryGetAsLibraryArchive(out var archive).Should().BeTrue($"{expectedName} parent should be expanded");
+            var child = archive.Children.Should().ContainSingle().Which;
+            child.Path.ToString().Should().Be(expectedName);
+            current = child.AsLibraryFile();
+        }
+
+        current.TryGetAsLibraryArchive(out var level4Archive).Should().BeTrue("level4.zip is at the depth limit and should still be expanded");
+        var level5Entry = level4Archive.Children.Should().ContainSingle().Which;
+        level5Entry.Path.ToString().Should().Be("level5.zip");
+
+        var level5File = level5Entry.AsLibraryFile();
+        level5File.TryGetAsLibraryArchive(out _).Should().BeFalse("level5.zip exceeds the nested archive depth limit and must stay a plain file");
+        level5File.Size.Value.Should().Be((ulong)level5Bytes.Length);
+
+        var store = serviceProvider.GetRequiredService<IFileStore>();
+        (await store.HaveFile(level5File.Identity)).Should().BeTrue("the unexpanded nested archive's own bytes must still be stored");
+    }
+
+    [Fact]
+    public async Task NestedArchivesPastTheExtractedByteBudgetAreKeptAsPlainFilesWithoutCappingTopLevelArchive()
+    {
+        await using var folder = temporaryFileManager.CreateFolder();
+
+        // Top-level archive holds a large plain file (larger than the nested budget) plus a nested archive whose
+        // extracted payload exceeds the nested budget, containing a deeper nested archive that must stay plain.
+        var deeperBytes = BuildZip(("leaf.txt", "leaf"u8.ToArray()));
+        var innerBytes = BuildZip(
+            ("big-nested.bin", new byte[2048]),
+            ("deeper.zip", deeperBytes));
+        var outerPath = folder.Path.Combine("budget-nested.zip");
+        await File.WriteAllBytesAsync(
+            outerPath.ToString(),
+            BuildZip(("top-level-big.bin", new byte[8192]), ("inner.zip", innerBytes)),
+            TestContext.Current.CancellationToken);
+
+        using var tx = connection.BeginTransaction();
+        var libraryFile = await AddLibraryFileJob.Create(
+            serviceProvider, tx, outerPath, UnassignedAcquisition.Instance, maxNestedExtractedBytes: 1024);
+        var result = await tx.Commit();
+
+        var stored = result.Remap(libraryFile);
+        stored.TryGetAsLibraryArchive(out var outer).Should().BeTrue("the nested byte budget must never cap top-level archives");
+        outer.Children.Select(c => c.Path.ToString()).Should().BeEquivalentTo("top-level-big.bin", "inner.zip");
+
+        var inner = outer.Children.Single(c => c.Path.ToString() == "inner.zip").AsLibraryFile();
+        inner.TryGetAsLibraryArchive(out var innerArchive).Should().BeTrue("the top-level file's bytes do not count against the nested budget");
+
+        var deeper = innerArchive.Children.Single(c => c.Path.ToString() == "deeper.zip").AsLibraryFile();
+        deeper.TryGetAsLibraryArchive(out _).Should().BeFalse("extracting inner.zip spent the nested byte budget so deeper.zip stays a plain file");
+        deeper.Size.Value.Should().Be((ulong)deeperBytes.Length);
+    }
+
     private static LibraryFile.New SeedFile(ITransaction tx, string name, byte[] bytes)
     {
         var file = new LibraryFile.New(tx, out var id)

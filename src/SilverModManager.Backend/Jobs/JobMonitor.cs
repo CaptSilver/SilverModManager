@@ -68,7 +68,7 @@ public sealed class JobMonitor : IJobMonitor, IDisposable
     {
         var job = _allJobs.Lookup(jobId);
         if (job.HasValue)
-            job.Value.AsContext().Cancel();
+            CancelJob(job.Value);
     }
     
     public void Cancel(IJobTask jobTask) => Cancel(jobTask.Job.Id);
@@ -80,7 +80,19 @@ public sealed class JobMonitor : IJobMonitor, IDisposable
         foreach (var job in _allJobs.Items)
         {
             if (job.Status.IsActive())
-                job.AsContext().Cancel();
+                CancelJob(job);
+        }
+    }
+
+    private void CancelJob(IJob job)
+    {
+        var wasPaused = job.Status == JobStatus.Paused;
+        var ctx = job.AsContext();
+        ctx.Cancel();
+        if (wasPaused && job.Status == JobStatus.Cancelled)
+        {
+            _allJobs.Remove(job.Id);
+            _ = DisposeContextAsync(ctx, job);
         }
     }
     
@@ -149,14 +161,19 @@ public sealed class JobMonitor : IJobMonitor, IDisposable
     {
         Task.Run(async () =>
         {
-            _logger.LogDebug("Job {JobId} of type {JobType} starting", ((IJob)ctx).Id, ctx.JobType);
-            await ctx.Start();
-            _logger.LogDebug("Job {JobId} of type {JobType} ended as {Status}", ((IJob)ctx).Id, ctx.JobType, ((IJob)ctx).Status);
-            
             // Note(sewer): Per the existing comment in IJob.
             // An untyped job interface, this is the reporting end of a job. The writable side is the <see cref="IJobContext{TJobType}"/>
             // Therefore, by definition, both interfaces are always applied to same object.
-            var job = ((IJob)ctx);
+            var job = (IJob)ctx;
+            var managed = ctx as IManagedJobContext;
+
+            _logger.LogDebug("Job {JobId} of type {JobType} starting", job.Id, ctx.JobType);
+            if (managed is not null)
+                await managed.RunAsync();
+            else
+                await ctx.Start();
+            _logger.LogDebug("Job {JobId} of type {JobType} ended as {Status}", job.Id, ctx.JobType, job.Status);
+
             if (job.Status == JobStatus.Failed)
             {
                 // A caller awaiting the job gets the exception rethrown and decides what the user sees, so the
@@ -170,9 +187,25 @@ public sealed class JobMonitor : IJobMonitor, IDisposable
                 else
                     _logger.Log(level, template, job.Id, ctx.JobType);
             }
-            
-            if (((IJob)ctx).Status != JobStatus.Paused)
+
+            if (job.Status != JobStatus.Paused)
+            {
                 _allJobs.Remove(job.Id);
+                await DisposeContextAsync(ctx, job);
+                managed?.Complete();
+            }
         });
+    }
+
+    private async ValueTask DisposeContextAsync(IJobContext ctx, IJob job)
+    {
+        try
+        {
+            await ctx.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Job {JobId} of type {JobType} failed while disposing", job.Id, ctx.JobType);
+        }
     }
 }

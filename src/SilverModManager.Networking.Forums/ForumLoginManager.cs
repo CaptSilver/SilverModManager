@@ -46,7 +46,6 @@ public sealed class ForumLoginManager : IForumLoginState
     {
         var job = ForumLoginJob.Create(_jobs, _oauth, _os, site, _logger);
         using var _ = cancellationToken.Register(() => _jobs.Cancel(job));
-        using var definition = job.JobDefinition;
 
         var result = await job;
         if (!result.HasValue) return;

@@ -5,17 +5,25 @@ using SilverModManager.Sdk.Jobs;
 
 namespace SilverModManager.Backend.Jobs;
 
-public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJobResult>, IJobContext<TJobDefinition> where TJobDefinition : IJobDefinition<TJobResult> where TJobResult : notnull
+internal interface IManagedJobContext : IJobContext
+{
+    Task RunAsync();
+    void Complete();
+}
+
+public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJobResult>, IJobContext<TJobDefinition>, IManagedJobContext where TJobDefinition : IJobDefinition<TJobResult> where TJobResult : notnull
 {
     private readonly BehaviorSubject<JobStatus> _status;
     private readonly Subject<Optional<Percent>> _progress;
     private readonly Subject<Optional<double>> _rateOfProgress;
     private readonly TJobDefinition _definition;
     private Optional<TJobResult> _result = Optional<TJobResult>.None;
+    private Exception? _exception;
     private readonly Func<IJobContext<TJobDefinition>, ValueTask<TJobResult>> _action;
     private readonly TaskCompletionSource<TJobResult> _tcs;
     private readonly JobCancellationToken _jobCancellationToken;
     private volatile bool _awaited;
+    private int _disposed;
 
     internal JobContext(TJobDefinition definition, IJobMonitor monitor, IJobGroup jobGroup, JobCancellationToken jobCancellationToken, Func<IJobContext<TJobDefinition>, ValueTask<TJobResult>> action)
     {
@@ -37,6 +45,16 @@ public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJob
     }
 
     public async Task Start()
+    {
+        await RunAsync();
+        Complete();
+    }
+
+    async Task IManagedJobContext.RunAsync() => await RunAsync();
+
+    void IManagedJobContext.Complete() => Complete();
+
+    internal async Task RunAsync()
     {
         // Just in case, as this API is publicly exposed
         if (Status == JobStatus.Running)
@@ -63,7 +81,6 @@ public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJob
         {
             _result = await _action(this);
             SetStatus(JobStatus.Completed);
-            _tcs.TrySetResult(_result.Value);
         }
         // A timeout surfaces as an OperationCanceledException too (HttpClient does this), but nobody cancelled
         // anything, so it falls through to Failed. Cancelling a child job also reaches here as one, with a token that
@@ -80,13 +97,34 @@ public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJob
             else
             {
                 SetStatus(JobStatus.Cancelled);
-                _tcs.TrySetCanceled();
             }
         }
         catch (Exception ex)
         {
+            _exception = ex;
             SetStatus(JobStatus.Failed);
-            _tcs.TrySetException(ex);
+        }
+    }
+
+    internal void Complete()
+    {
+        switch (Status)
+        {
+            case JobStatus.Completed:
+                _tcs.TrySetResult(_result.Value);
+                break;
+            case JobStatus.Cancelled:
+                _tcs.TrySetCanceled();
+                break;
+            case JobStatus.Failed:
+                if (_exception is not null)
+                {
+                    _tcs.TrySetException(_exception);
+                    // Observe the faulted task so an unawaited job (already logged by JobMonitor)
+                    // does not trigger UnobservedTaskException during finalization.
+                    _ = _tcs.Task.Exception;
+                }
+                break;
         }
     }
     
@@ -156,6 +194,12 @@ public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJob
     /// <inheritdoc />
     public bool TryGetException(out Exception? exception)
     {
+        if (_exception is not null)
+        {
+            exception = _exception;
+            return true;
+        }
+
         // The task wraps its failure in an AggregateException, which only hides the type in the log.
         if (_tcs.Task.IsFaulted && _tcs.Task.Exception is { } aggregate)
         {
@@ -211,12 +255,20 @@ public sealed class JobContext<TJobDefinition, TJobResult> : IJobWithResult<TJob
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         if (_definition is IAsyncDisposable asyncDisposable)
             await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+        else if (_definition is IDisposable disposable)
+            disposable.Dispose();
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         // ReSharper disable once SuspiciousTypeConversion.Global
         if (_definition is IDisposable disposable)
         {
