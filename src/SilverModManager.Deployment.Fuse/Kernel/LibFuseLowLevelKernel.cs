@@ -41,12 +41,7 @@ public sealed class LibFuseLowLevelKernel(ILogger<LibFuseLowLevelKernel> logger,
         if (!Directory.Exists(mountPoint)) throw new DirectoryNotFoundException($"The mount point `{mountPoint}` is not a directory.");
 
         var mount = new LibFuseLowLevelMount(operations, options, logger, unmounter, soname, fuseVersion, LibcProcess.RealPath(mountPoint), _passthroughRegistrar, _readProcessStatus);
-        await mount.Start().ConfigureAwait(false);
-
-        // Cancelling the token ends the mount the same way disposing it does.
-        token.Register(() => _ = mount.DisposeAsync().AsTask().ContinueWith(
-            t => logger.LogError(t.Exception, "Unmounting `{MountPoint}` after cancellation failed", mountPoint),
-            TaskContinuationOptions.OnlyOnFaulted));
+        await mount.Start(token).ConfigureAwait(false);
         return mount;
     }
 }

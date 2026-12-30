@@ -62,4 +62,19 @@ public class MountTableTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
+
+    [Fact]
+    public void IsListed_MatchesEitherParentAndLeafOrResolvedTarget()
+    {
+        string[] lines =
+        [
+            "512 29 0:54 / /var/home/u/real-data rw,nosuid shared:300 - fuse.silvermod silvermod rw,user_id=1000",
+        ];
+
+        MountTable.IsListed(lines, "/var/home/u/game", "Data", "/var/home/u/real-data", "fuse.silvermod").Should().BeTrue();
+        MountTable.IsListed(lines, "/var/home/u", "real-data", "/var/home/u/real-data", "fuse.silvermod").Should().BeTrue();
+        MountTable.IsListed(lines, "/var/home/u", "real-data", null, "fuse.silvermod").Should().BeTrue();
+        MountTable.IsListed(lines, "/var/home/u/game", "Data", "/var/home/u/other", "fuse.silvermod").Should().BeFalse();
+        MountTable.IsListed(lines, "/var/home/u/game", "Data", "/var/home/u/real-data", "fuse.other").Should().BeFalse();
+    }
 }

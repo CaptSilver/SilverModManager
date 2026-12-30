@@ -35,13 +35,14 @@ public sealed class FakeFuseKernel : IFuseKernel
 
     public Task<IFuseMount> Mount(IVfsOperations operations, FuseMountOptions options, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (_operations is not null) throw new InvalidOperationException("The fake kernel serves one mount.");
         _operations = operations;
         _walker = new VfsPathWalker(operations, (parent, name) =>
         {
             lock (_gate) _lookups.Add((parent, name));
         });
-        var mount = new FakeFuseMount(this, options.MountPoint, token);
+        var mount = new FakeFuseMount(this, options.MountPoint);
         if (operations is VfsTree tree) tree.Invalidation = mount;
         return Task.FromResult<IFuseMount>(mount);
     }
@@ -144,11 +145,10 @@ public sealed class FakeFuseKernel : IFuseKernel
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly FakeFuseKernel _kernel;
 
-        public FakeFuseMount(FakeFuseKernel kernel, AbsolutePath mountPoint, CancellationToken token)
+        public FakeFuseMount(FakeFuseKernel kernel, AbsolutePath mountPoint)
         {
             _kernel = kernel;
             MountPoint = mountPoint;
-            token.Register(Finish);
         }
 
         private void Finish()

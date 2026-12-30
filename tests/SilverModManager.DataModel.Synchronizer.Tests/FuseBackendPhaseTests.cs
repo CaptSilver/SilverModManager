@@ -285,6 +285,51 @@ public class FuseBackendPhaseTests(ITestOutputHelper helper) : AStubbedGameTest<
         RealIdentity(Vanilla).Should().Be(vanilla);
     }
 
+    [Fact]
+    public async Task AVanillaWinnerWithAPlannedModificationTimeCommitsARetimingRow()
+    {
+        var loadout = await AddVanillaFile(await NewLoadoutOnFuse());
+        await AddMod(loadout, "Mod", Vanilla, "shadow bytes", priority: 10);
+        loadout = await Apply(loadout);
+        Rows().Should().HaveCount(1);
+        var backend = ServiceProvider.GetServices<IDeploymentBackend>().OfType<FuseDeploymentBackend>().Single();
+        var vanilla = RealIdentity(Vanilla);
+        var planned = new DateTimeOffset(2020, 6, 15, 12, 0, 0, TimeSpan.Zero);
+
+        using var tx = Connection.BeginTransaction();
+        var node = new SyncNode
+        {
+            SourceItemType = LoadoutSourceItemType.Game,
+            Actions = Actions.ExtractToDisk,
+            Loadout = new SyncNodePart { Identity = vanilla, Size = Size.FromLong(13), LastModifiedTicks = 0 },
+            Disk = new SyncNodePart { Identity = IdentityOf("shadow bytes"), Size = Size.FromLong(12), LastModifiedTicks = 0 },
+        };
+        var tree = new Dictionary<GamePath, SyncNode> { [Vanilla] = node };
+        var context = new DeploymentContext
+        {
+            Synchronizer = (ALoadoutSynchronizer)Synchronizer,
+            Installation = GameInstallation,
+            MetadataId = MetadataId,
+            SyncTree = tree,
+            Loadout = loadout,
+            Transaction = tx,
+            PlannedModifiedTimes = new Dictionary<GamePath, DateTimeOffset> { [Vanilla] = planned },
+        };
+        await backend.Extract(context, tree);
+        await tx.Commit();
+
+        var row = Rows().Should().ContainSingle("a vanilla winner with a planned mtime needs a retiming row").Which;
+        ((GamePath)row.Path).Should().Be(Vanilla);
+        ((GamePath)row.Root).Should().Be(DataRoot);
+        row.Identity.Value.Should().Be(vanilla);
+        row.Size.Value.Should().Be(Size.FromLong(13));
+        row.BackingIdentity.HasValue.Should().BeTrue();
+        row.BackingIdentity.Value.Should().Be(vanilla);
+        row.MTime.HasValue.Should().BeTrue();
+        row.MTime.Value.Should().Be(planned);
+        RealIdentity(Vanilla).Should().Be(vanilla);
+    }
+
     private bool InOverrides(Loadout.ReadOnly loadout, GamePath path)
     {
         var overrides = OverridesGroupLookup.Find(Refresh(loadout));

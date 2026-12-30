@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
 namespace SilverModManager.Deployment.Fuse.Native;
@@ -21,5 +22,17 @@ internal static unsafe partial class LibcProcess
             throw new IOException($"realpath(`{path}`) failed with errno {Marshal.GetLastPInvokeError()}");
         return Marshal.PtrToStringUTF8((IntPtr)buffer)
                ?? throw new IOException($"realpath(`{path}`) returned no path");
+    }
+
+    internal static bool TryRealPath(string path, [NotNullWhen(true)] out string? resolved)
+    {
+        var buffer = stackalloc byte[PathMax];
+        if (realpath(path, buffer) == IntPtr.Zero)
+        {
+            resolved = null;
+            return false;
+        }
+        resolved = Marshal.PtrToStringUTF8((IntPtr)buffer);
+        return resolved is not null;
     }
 }

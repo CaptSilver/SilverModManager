@@ -60,6 +60,7 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
     private readonly string _soname;
     private readonly int _fuseVersion;
     private readonly string _realMountPoint;
+    private readonly AbsolutePath _unmountTarget;
     private (string Parent, string Leaf)? _lookupName;
     private readonly string _fileSystemType;
 
@@ -95,6 +96,7 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
         _soname = soname;
         _fuseVersion = fuseVersion;
         _realMountPoint = realMountPoint;
+        _unmountTarget = options.MountPoint.FileSystem.FromUnsanitizedFullPath(realMountPoint);
         _fileSystemType = FuseMountArguments.FileSystemType(options);
         _passthrough = new KernelPassthrough(passthroughRegistrar ?? new LibFusePassthroughRegistrar(), logger);
         _readProcessStatus = readProcessStatus ?? PassthroughPolicy.ReadProcessStatus;
@@ -120,12 +122,13 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
 
     // ---- lifecycle -------------------------------------------------------------------------------------
 
-    internal async Task Start()
+    internal async Task Start(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
             Open();
-            await WaitUntilMounted().ConfigureAwait(false);
+            await WaitUntilMounted(token).ConfigureAwait(false);
         }
         catch
         {
@@ -187,19 +190,20 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
     private bool IsListed()
     {
         var (parent, leaf) = _lookupName ??= MountTable.SplitForLookup(_options.MountPoint.ToString());
-        return MountTable.IsMounted(parent, leaf, _fileSystemType) || MountTable.IsMounted(_realMountPoint, _fileSystemType);
+        return MountTable.IsListed(parent, leaf, _realMountPoint, _fileSystemType);
     }
 
-    private async Task WaitUntilMounted()
+    private async Task WaitUntilMounted(CancellationToken token)
     {
         var deadline = DateTime.UtcNow + MountTimeout;
         while (!IsListed())
         {
+            token.ThrowIfCancellationRequested();
             if (_completion.Task.IsCompleted)
                 throw new IOException($"The FUSE session for `{_realMountPoint}` ended before the mount appeared in {MountTable.Path} (session loop returned {_exitCode}).");
             if (DateTime.UtcNow > deadline)
                 throw new TimeoutException($"`{_realMountPoint}` did not appear as {_fileSystemType} in {MountTable.Path} within {MountTimeout.TotalSeconds:0} s.");
-            await Task.Delay(20).ConfigureAwait(false);
+            await Task.Delay(20, token).ConfigureAwait(false);
         }
     }
 
@@ -209,7 +213,7 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
         try
         {
             if (_loopThread is null) return;
-            await _unmounter.Unmount(MountPoint, lazy: true, CancellationToken.None).ConfigureAwait(false);
+            await _unmounter.Unmount(_unmountTarget, lazy: true, CancellationToken.None).ConfigureAwait(false);
             ExitSession();
             await _completion.Task.WaitAsync(MountTimeout).ConfigureAwait(false);
         }
@@ -295,11 +299,11 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
             // The kernel releases a file it was just told to close asynchronously, so the mount can still look busy
             // for a moment after the last close. Only a mount that stays busy is a real failure.
             var retryUntil = DateTime.UtcNow + BusyRetryWindow;
-            var result = await _unmounter.Unmount(MountPoint, lazy: false, token).ConfigureAwait(false);
+            var result = await _unmounter.Unmount(_unmountTarget, lazy: false, token).ConfigureAwait(false);
             while (result.Status == UnmountStatus.Failed && DateTime.UtcNow < retryUntil)
             {
                 await Task.Delay(BusyRetryInterval, token).ConfigureAwait(false);
-                result = await _unmounter.Unmount(MountPoint, lazy: false, token).ConfigureAwait(false);
+                result = await _unmounter.Unmount(_unmountTarget, lazy: false, token).ConfigureAwait(false);
             }
             if (result.Status == UnmountStatus.Failed)
             {
@@ -333,7 +337,7 @@ internal sealed class LibFuseLowLevelMount : IFuseMount, IVfsInvalidationSink
         // A lazy unmount removes the mount even with files open. The session then ends once the last of those
         // files is closed, and Completion reports it; waiting for that here would hang on a file we do not own.
         using var lazyTimeout = new CancellationTokenSource(UnmountTimeout);
-        var lazy = await _unmounter.Unmount(MountPoint, lazy: true, lazyTimeout.Token).ConfigureAwait(false);
+        var lazy = await _unmounter.Unmount(_unmountTarget, lazy: true, lazyTimeout.Token).ConfigureAwait(false);
         if (lazy.Status == UnmountStatus.Failed)
             _logger.LogError("Lazy unmount of `{MountPoint}` failed: {StdErr}", MountPoint, lazy.StdErr.Trim());
     }

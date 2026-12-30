@@ -21,6 +21,52 @@ internal static class MountTable
     internal static bool IsMounted(string parentRealPath, string leaf, string fileSystemType) =>
         File.ReadLines(Path).Any(line => Matches(line, parentRealPath, leaf, fileSystemType));
 
+    /// <summary>
+    /// Whether the kernel lists <paramref name="mountPoint"/> under <paramref name="fileSystemType"/>, checking both
+    /// the parent-resolved form (preserving a symlink leaf name) and the fully resolved target path (which libfuse
+    /// passes to the kernel when the leaf itself is a symlink).
+    /// </summary>
+    internal static bool IsListed(string mountPoint, string fileSystemType)
+    {
+        var (parent, leaf) = SplitForLookup(mountPoint);
+        return IsListed(parent, leaf, ResolveForLookup(mountPoint), fileSystemType);
+    }
+
+    internal static bool IsListed(string parentRealPath, string leaf, string? realMountPoint, string fileSystemType) =>
+        IsListed(File.ReadLines(Path), parentRealPath, leaf, realMountPoint, fileSystemType);
+
+    internal static bool IsListed(IEnumerable<string> lines, string parentRealPath, string leaf, string? realMountPoint, string fileSystemType)
+    {
+        var byParentAndLeaf = Join(parentRealPath, leaf);
+        var checkReal = realMountPoint is not null && !string.Equals(byParentAndLeaf, realMountPoint, StringComparison.Ordinal);
+        foreach (var line in lines)
+        {
+            if (Matches(line, byParentAndLeaf, fileSystemType)) return true;
+            if (checkReal && realMountPoint is not null && Matches(line, realMountPoint, fileSystemType)) return true;
+        }
+        return false;
+    }
+
+    // realpath fails with ENOTCONN/ECONNREFUSED on a dead FUSE mount; fall back to the final link target's
+    // parent-resolved spelling when the mount point itself is a symlink to a dead mount.
+    private static string? ResolveForLookup(string mountPoint)
+    {
+        if (LibcProcess.TryRealPath(mountPoint, out var real)) return real;
+        try
+        {
+            if (Directory.ResolveLinkTarget(mountPoint, returnFinalTarget: true) is { } target)
+            {
+                var (parent, leaf) = SplitForLookup(target.FullName);
+                return Join(parent, leaf);
+            }
+        }
+        catch (IOException)
+        {
+            // Target parent is unreachable; the caller still checks the parent+leaf form.
+        }
+        return null;
+    }
+
     internal static bool Matches(string line, string parentRealPath, string leaf, string fileSystemType) =>
         Matches(line, Join(parentRealPath, leaf), fileSystemType);
 

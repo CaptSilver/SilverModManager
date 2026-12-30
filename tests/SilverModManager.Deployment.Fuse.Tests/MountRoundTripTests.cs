@@ -41,9 +41,12 @@ public class MountRoundTripTests(ITestOutputHelper output) : IDisposable
     private static LibFuseLowLevelKernel NewKernel() =>
         new(NullLogger<LibFuseLowLevelKernel>.Instance, new FusermountUnmounter(new CliFusermountRunner()));
 
-    private Task<Mounted> MountTree(params (string Path, byte[] Content)[] staged) => MountTreeWith(NewKernel(), staged);
+    private Task<Mounted> MountTree(params (string Path, byte[] Content)[] staged) => MountTreeWith(NewKernel(), CancellationToken.None, staged);
 
-    private async Task<Mounted> MountTreeWith(LibFuseLowLevelKernel kernel, params (string Path, byte[] Content)[] staged)
+    private Task<Mounted> MountTreeWith(LibFuseLowLevelKernel kernel, params (string Path, byte[] Content)[] staged) =>
+        MountTreeWith(kernel, CancellationToken.None, staged);
+
+    private async Task<Mounted> MountTreeWith(LibFuseLowLevelKernel kernel, CancellationToken mountToken, params (string Path, byte[] Content)[] staged)
     {
         var backing = _directory.Combine("game");
         var loose = _directory.Combine("loose");
@@ -65,7 +68,7 @@ public class MountRoundTripTests(ITestOutputHelper output) : IDisposable
         var tree = VfsTree.Build(backing, new BackingScanner().Scan(backing), sources, staging, VfsCachePolicy.Default);
 
         _mountPoints.Add(mountPoint.ToString());
-        var mount = await kernel.Mount(tree, FuseMountOptions.Default(mountPoint), CancellationToken.None);
+        var mount = await kernel.Mount(tree, FuseMountOptions.Default(mountPoint), mountToken);
         return new Mounted(mount, mountPoint, staging, backing);
     }
 
@@ -313,5 +316,29 @@ public class MountRoundTripTests(ITestOutputHelper output) : IDisposable
             registrar.Registered.Should().BeEmpty();
         }
         finally { await Unmount(mounted); }
+    }
+
+    [Fact, Trait("RequiresFuse", "True")]
+    public async Task CancellingMountTokenAfterMountReturnsLeavesMountServingUntilUnmount()
+    {
+        RequiresFuse.SkipUnlessAvailable();
+        using var cts = new CancellationTokenSource();
+        var mounted = await MountTreeWith(NewKernel(), cts.Token, ("Data/mod.txt", Bytes("staged")));
+        try
+        {
+            cts.Cancel();
+
+            // Give any stray cancellation callback time to tear down the mount before asserting it stayed up.
+            await Task.WhenAny(mounted.Mount.Completion, Task.Delay(300, TestContext.Current.CancellationToken));
+
+            mounted.Mount.Completion.IsCompleted.Should().BeFalse("cancelling the startup token after Mount returns must not unmount an active mount");
+            IsMounted(mounted.MountPoint).Should().BeTrue("the mount must stay listed until Unmount or DisposeAsync");
+            (await File.ReadAllTextAsync(Path.Combine(mounted.MountPoint.ToString(), "Data", "mod.txt"), TestContext.Current.CancellationToken))
+                .Should().Be("staged");
+        }
+        finally { await Unmount(mounted); }
+
+        IsMounted(mounted.MountPoint).Should().BeFalse();
+        mounted.Mount.Completion.IsCompleted.Should().BeTrue();
     }
 }

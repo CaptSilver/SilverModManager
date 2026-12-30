@@ -94,11 +94,9 @@ public sealed class FuseDeploymentBackend(
     public bool IsMounted(GameInstallation installation, GamePath root)
     {
         var folder = installation.Locations.ToAbsolutePath(root);
-        // The lookup resolves the folder's parent, and nothing is mounted under one that is not there.
-        if (!folder.Parent.DirectoryExists()) return false;
+        if (FusePreflight.RealDirectory(folder) is not { } resolved) return false;
 
-        var (parent, leaf) = MountTable.SplitForLookup(FusePreflight.RealDirectory(folder)?.ToString() ?? folder.ToString());
-        return MountTable.IsMounted(parent, leaf, FileSystemType);
+        return MountTable.IsListed(resolved.ToString(), FileSystemType);
     }
 
     /// <inheritdoc />
@@ -246,18 +244,14 @@ public sealed class FuseDeploymentBackend(
             context.Job?.ReportProgress(SyncPhases.Deploying, index++, extract.Count);
             rows.TryGetValue(path, out var existing);
 
-            // The vanilla file is the winner again: the real file serves it.
-            if (node.SourceItemType == LoadoutSourceItemType.Game)
-            {
-                if (existing.IsValid()) tx.Delete(existing.Id, recursive: false);
-                continue;
-            }
-
             if (existing.IsValid()) tx.Delete(existing.Id, recursive: false);
 
-            // The real file already holds these bytes, so the folder serves them without a row, unless the game wants a
-            // modification time the real file does not have: the row is what carries it.
-            var backing = BackingOf(existing, node);
+            // When the vanilla file is the winner again, the real file holds its bytes; otherwise keep whatever real
+            // file the row covers. If the real file already holds the winning bytes, no row is needed unless the game
+            // wants a planned modification time that the real file does not have.
+            FileIdentity? backing = node.SourceItemType == LoadoutSourceItemType.Game
+                ? node.Loadout.Identity
+                : BackingOf(existing, node);
             DateTimeOffset? planned = context.PlannedModifiedTimes.TryGetValue(path, out var time) ? time : null;
             if (backing is { } covered && covered.Equals(node.Loadout.Identity) && planned is null) continue;
 

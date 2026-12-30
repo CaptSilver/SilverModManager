@@ -7,8 +7,8 @@ namespace SilverModManager.Deployment.Vfs;
 public interface IFuseKernel
 {
     /// <summary>
-    /// Returns once the filesystem is mounted and serving; the session runs until
-    /// <see cref="IFuseMount.Unmount"/> or token cancellation.
+    /// Returns once the filesystem is mounted and serving; <paramref name="token"/> cancels mount startup only.
+    /// Once mounted, the session runs until <see cref="IFuseMount.Unmount"/> or <see cref="IAsyncDisposable.DisposeAsync"/>.
     /// </summary>
     Task<IFuseMount> Mount(IVfsOperations operations, FuseMountOptions options, CancellationToken token);
 }
