@@ -818,4 +818,45 @@ public class ConditionEvaluatorTests : IDisposable
             context.IsMasterCalls.Should().Be(0);
         }
     }
+
+    public class MultipleDataDirectories : ConditionEvaluatorTests
+    {
+        [Fact]
+        public void FileRegex_FindsAFileInAnEarlierDataDirectory()
+        {
+            var first = _data.CreateDirectory("base");
+            var second = _data.CreateDirectory("override");
+            _data.Write("base/Early Mod.esp");
+            _data.Write("base/Textures/Foo1.dds");
+            var evaluator = new ConditionEvaluator(new FakeConditionContext([first, second], LootGame.OpenMW));
+
+            evaluator.Evaluate("file(\"Early .*\\.esp\")").Should().BeTrue();
+            evaluator.Evaluate("file(\"textures/Foo[0-9]\\.dds\")").Should().BeTrue();
+        }
+
+        [Fact]
+        public void FilenameVersion_MatchesAFileInAnEarlierDataDirectory()
+        {
+            var first = _data.CreateDirectory("base");
+            var second = _data.CreateDirectory("override");
+            _data.Write("base/Plugins/Tool 2.5.dll");
+            var evaluator = new ConditionEvaluator(new FakeConditionContext([first, second], LootGame.OpenMW));
+
+            evaluator.Evaluate("filename_version(\"plugins/Tool (\\d+\\.\\d+)\\.dll\", \"2.0\", >)").Should().BeTrue();
+        }
+
+        [Fact]
+        public void Many_AggregatesAcrossDataDirectoriesAndCountsOverriddenFilesOnce()
+        {
+            var first = _data.CreateDirectory("base");
+            var second = _data.CreateDirectory("override");
+            _data.Write("base/Shared.esp");
+            _data.Write("override/SHARED.ESP");
+            _data.Write("base/Extra 1.esp");
+            var evaluator = new ConditionEvaluator(new FakeConditionContext([first, second], LootGame.OpenMW));
+
+            evaluator.Evaluate("many(\"Shared\\.esp\")").Should().BeFalse();
+            evaluator.Evaluate("many(\"(Shared|Extra 1)\\.esp\")").Should().BeTrue();
+        }
+    }
 }

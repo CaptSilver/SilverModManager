@@ -33,6 +33,17 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
     private const string Branch = "v0.29";
     private const string PreludeRepository = "prelude";
 
+    // Serializes refreshes so concurrent callers never race on the shared prelude or validate against
+    // a stale copy; AvailableWaitHandle is never accessed, so no kernel handle is allocated.
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+
+    // Guards reads in Current against the rename window in ReplaceTogether so a reader never observes
+    // an absent prelude or a half-swapped pair.
+    private readonly Lock _cacheLock = new();
+
+    /// <summary>Writes a staged temp file; tests swap it to make a write fail midway.</summary>
+    internal Action<string, string> WriteFile { get; init; } = IoFile.WriteAllText;
+
     /// <summary>Moves a file over its destination; tests swap it to make a move fail midway.</summary>
     internal Action<string, string> MoveFile { get; init; } = (from, to) => IoFile.Move(from, to, overwrite: true);
 
@@ -43,14 +54,18 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
     public MasterlistContent Current(LootGame game)
     {
         var repo = game.MasterlistRepository();
+        var masterlistPath = MasterlistPath(repo);
 
-        var cached = ReadIfNewer(MasterlistPath(repo), bundled.RetrievedOn(repo));
-        var masterlist = cached ?? bundled.MasterlistText(repo);
-        var prelude = ReadIfNewer(PreludePath, bundled.RetrievedOn(PreludeRepository)) ?? bundled.PreludeText();
-        var revision = cached is null
-            ? bundled.BundledRevision(repo)
-            : $"{repo} (downloaded {IoFile.GetLastWriteTimeUtc(MasterlistPath(repo)):yyyy-MM-dd})";
-        return new MasterlistContent(masterlist, prelude, revision);
+        lock (_cacheLock)
+        {
+            var cached = ReadIfNewer(masterlistPath, bundled.RetrievedOn(repo));
+            var masterlist = cached?.Text ?? bundled.MasterlistText(repo);
+            var prelude = ReadIfNewer(PreludePath, bundled.RetrievedOn(PreludeRepository))?.Text ?? bundled.PreludeText();
+            var revision = cached is null
+                ? bundled.BundledRevision(repo)
+                : $"{repo} (downloaded {cached.Value.LastWriteUtc:yyyy-MM-dd})";
+            return new MasterlistContent(masterlist, prelude, revision);
+        }
     }
 
     /// <summary>
@@ -60,32 +75,40 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
     /// </summary>
     public async Task<MasterlistRefreshResult> RefreshAsync(LootGame game, HttpClient client, CancellationToken cancellationToken)
     {
-        var repo = game.MasterlistRepository();
-        var current = Current(game);
-
+        await _refreshLock.WaitAsync(cancellationToken);
         try
         {
-            var prelude = await FetchAsync(client, PreludeRepository, "prelude.yaml", PreludePath, cancellationToken);
-            var masterlist = await FetchAsync(client, repo, "masterlist.yaml", MasterlistPath(repo), cancellationToken);
-            if (prelude.Failed || masterlist.Failed) return MasterlistRefreshResult.Failed;
-            if (prelude.Body is null && masterlist.Body is null) return MasterlistRefreshResult.NotModified;
+            var repo = game.MasterlistRepository();
+            var current = Current(game);
 
-            // Load the pair that would be in effect afterwards: a new prelude can break an old
-            // masterlist as easily as the reverse.
-            MetadataDocument.LoadWithPrelude(masterlist.Body ?? current.Masterlist, prelude.Body ?? current.Prelude);
+            try
+            {
+                var prelude = await FetchAsync(client, PreludeRepository, "prelude.yaml", PreludePath, cancellationToken);
+                var masterlist = await FetchAsync(client, repo, "masterlist.yaml", MasterlistPath(repo), cancellationToken);
+                if (prelude.Failed || masterlist.Failed) return MasterlistRefreshResult.Failed;
+                if (prelude.Body is null && masterlist.Body is null) return MasterlistRefreshResult.NotModified;
 
-            var files = new List<StagedFile>();
-            if (prelude.Body is not null) files.Add(new StagedFile(PreludePath, prelude.Body, prelude.ETag));
-            if (masterlist.Body is not null) files.Add(new StagedFile(MasterlistPath(repo), masterlist.Body, masterlist.ETag));
-            ReplaceTogether(files);
-            return MasterlistRefreshResult.Updated;
+                // Load the pair that would be in effect afterwards: a new prelude can break an old
+                // masterlist as easily as the reverse.
+                MetadataDocument.LoadWithPrelude(masterlist.Body ?? current.Masterlist, prelude.Body ?? current.Prelude);
+
+                var files = new List<StagedFile>();
+                if (prelude.Body is not null) files.Add(new StagedFile(PreludePath, prelude.Body, prelude.ETag));
+                if (masterlist.Body is not null) files.Add(new StagedFile(MasterlistPath(repo), masterlist.Body, masterlist.ETag));
+                ReplaceTogether(files);
+                return MasterlistRefreshResult.Updated;
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException
+                                          or MetadataLoadException or MetadataParseException or YamlMergeKeyException
+                                          or InvalidPluginNameException or UnauthorizedAccessException)
+            {
+                if (cancellationToken.IsCancellationRequested) throw;
+                return MasterlistRefreshResult.Failed;
+            }
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException
-                                      or MetadataLoadException or MetadataParseException or YamlMergeKeyException
-                                      or InvalidPluginNameException or UnauthorizedAccessException)
+        finally
         {
-            if (cancellationToken.IsCancellationRequested) throw;
-            return MasterlistRefreshResult.Failed;
+            _refreshLock.Release();
         }
     }
 
@@ -110,26 +133,30 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
     private readonly record struct StagedFile(string Path, string Body, string? ETag);
 
     /// <summary>
-    /// Replaces the cache files as one unit. Every new file is written to a temp name first, so a
-    /// failed write touches nothing; if a later move fails, the files already replaced are put back,
-    /// so <see cref="Current"/> never pairs a masterlist with a prelude it wasn't validated with.
+    /// Replaces the cache files as one unit. Every new file is written to a unique temp name first, so a
+    /// failed write touches nothing; the rename swap and any rollback run under <see cref="_cacheLock"/>,
+    /// so <see cref="Current"/> never sees a missing prelude or pairs a masterlist with a prelude it
+    /// wasn't validated with.
     /// </summary>
     private void ReplaceTogether(List<StagedFile> files)
     {
         // (target, temp content to move in or null to delete the target)
         var steps = new List<(string Target, string? Temp)>();
         var applied = new List<(string Target, bool BackedUp)>();
+        var runId = Guid.NewGuid().ToString("N");
         try
         {
             foreach (var file in files)
             {
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file.Path) ?? throw new ArgumentException($"\"{file.Path}\" has no parent directory", nameof(files)));
-                IoFile.WriteAllText(file.Path + ".tmp", file.Body);
-                steps.Add((file.Path, file.Path + ".tmp"));
+                var bodyTemp = $"{file.Path}.{runId}.tmp";
+                steps.Add((file.Path, bodyTemp));
+                WriteFile(bodyTemp, file.Body);
                 if (file.ETag is not null)
                 {
-                    IoFile.WriteAllText(file.Path + ".etag.tmp", file.ETag);
-                    steps.Add((file.Path + ".etag", file.Path + ".etag.tmp"));
+                    var etagTemp = $"{file.Path}.etag.{runId}.tmp";
+                    steps.Add((file.Path + ".etag", etagTemp));
+                    WriteFile(etagTemp, file.ETag);
                 }
                 else
                 {
@@ -137,38 +164,48 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
                 }
             }
 
-            foreach (var (target, temp) in steps)
+            lock (_cacheLock)
             {
-                // Set the old file aside first so a later failure can bring it back.
-                var backedUp = IoFile.Exists(target);
-                if (backedUp) MoveFile(target, target + ".bak");
-                applied.Add((target, backedUp));
-                if (temp is not null) MoveFile(temp, target);
+                try
+                {
+                    foreach (var (target, temp) in steps)
+                    {
+                        // Set the old file aside first so a later failure can bring it back.
+                        var backedUp = IoFile.Exists(target);
+                        if (backedUp) MoveFile(target, target + ".bak");
+                        applied.Add((target, backedUp));
+                        if (temp is not null) MoveFile(temp, target);
+                    }
+                }
+                catch
+                {
+                    // Each undo step is attempted on its own: one that fails must not leave the files
+                    // applied before it unrestored, nor replace the error that started the rollback.
+                    for (var i = applied.Count - 1; i >= 0; i--)
+                    {
+                        // Only a backup this call made goes back; a .bak left by a crashed refresh is stale.
+                        var (target, backedUp) = applied[i];
+                        TryUndo(() =>
+                        {
+                            if (backedUp) MoveFile(target + ".bak", target);
+                            else if (IoFile.Exists(target)) IoFile.Delete(target);
+                        });
+                    }
+
+                    throw;
+                }
+
+                foreach (var (target, _) in applied) IoFile.Delete(target + ".bak");
             }
         }
         catch
         {
-            // Each undo step is attempted on its own: one that fails must not leave the files
-            // applied before it unrestored, nor replace the error that started the rollback.
-            for (var i = applied.Count - 1; i >= 0; i--)
-            {
-                // Only a backup this call made goes back; a .bak left by a crashed refresh is stale.
-                var (target, backedUp) = applied[i];
-                TryUndo(() =>
-                {
-                    if (backedUp) MoveFile(target + ".bak", target);
-                    else if (IoFile.Exists(target)) IoFile.Delete(target);
-                });
-            }
-
             foreach (var (_, temp) in steps)
             {
                 if (temp is not null) TryUndo(() => IoFile.Delete(temp));
             }
             throw;
         }
-
-        foreach (var (target, _) in applied) IoFile.Delete(target + ".bak");
     }
 
     // A failed undo step has nowhere better to go than the original exception, which the caller sees.
@@ -181,6 +218,10 @@ public sealed class CachingMasterlistStore(AbsolutePath dataDir, BundledMasterli
     private static string? ReadIfPresent(string path) => IoFile.Exists(path) ? IoFile.ReadAllText(path) : null;
 
     // The lock records a calendar day, not a time, so a copy downloaded on that day counts as current.
-    private static string? ReadIfNewer(string path, DateTimeOffset bundledOn) =>
-        IoFile.Exists(path) && IoFile.GetLastWriteTimeUtc(path) >= bundledOn.UtcDateTime ? IoFile.ReadAllText(path) : null;
+    private static (string Text, DateTime LastWriteUtc)? ReadIfNewer(string path, DateTimeOffset bundledOn)
+    {
+        if (!IoFile.Exists(path)) return null;
+        var lastWriteUtc = IoFile.GetLastWriteTimeUtc(path);
+        return lastWriteUtc >= bundledOn.UtcDateTime ? (IoFile.ReadAllText(path), lastWriteUtc) : null;
+    }
 }

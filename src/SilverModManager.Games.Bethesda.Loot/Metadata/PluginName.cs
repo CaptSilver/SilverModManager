@@ -30,7 +30,7 @@ public sealed class PluginName : IEquatable<PluginName>
         // mode rejects, so a pattern libloot refuses can compile here.
         try
         {
-            _regex = new Regex($"^{ReplaceCapturingGroups(Value)}$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
+            _regex = new Regex($"^{ReplaceCapturingGroups(Value)}$", RegexOptions.ECMAScript | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
         catch (ArgumentException e)
         {

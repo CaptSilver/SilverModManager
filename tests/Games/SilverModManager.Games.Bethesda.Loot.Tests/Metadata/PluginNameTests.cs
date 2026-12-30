@@ -1,3 +1,4 @@
+using System.Globalization;
 using SilverModManager.Games.Bethesda.Loot.Metadata;
 
 namespace SilverModManager.Games.Bethesda.Loot.Tests.Metadata;
@@ -126,6 +127,24 @@ public class PluginNameTests
         {
             new PluginName("A").Matches("a").Should().BeTrue();
             new PluginName("A|B").Matches("b").Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task ShouldMatchAsciiCaseInsensitivelyUnderTurkishCulture()
+        {
+            await Task.Yield();
+            var previous = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("tr-TR");
+
+                new PluginName(@"CALIBR(xMerchant)?\.es[mp]").Matches("calibr.esm").Should().BeTrue();
+                new PluginName(@"calibr(xMerchant)?\.es[mp]").Matches("CALIBR.ESM").Should().BeTrue();
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previous;
+            }
         }
 
         [Fact]

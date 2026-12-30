@@ -3,12 +3,25 @@ using SilverModManager.Games.Bethesda.Loot.Masterlists;
 
 namespace SilverModManager.Games.Bethesda.Loot.Tests.Conditions;
 
-/// <summary>An <see cref="IConditionContext"/> over a temp folder and plain collections, counting the questions asked.</summary>
-internal sealed class FakeConditionContext(string dataDirectory, LootGame game = LootGame.SkyrimSE) : IConditionContext
+/// <summary>An <see cref="IConditionContext"/> over temp folders and plain collections, counting the questions asked.</summary>
+internal sealed class FakeConditionContext : IConditionContext
 {
-    public LootGame Game { get; } = game;
+    public FakeConditionContext(string dataDirectory, LootGame game = LootGame.SkyrimSE)
+        : this([dataDirectory], game)
+    {
+    }
 
-    public string DataDirectory { get; } = dataDirectory;
+    public FakeConditionContext(IReadOnlyList<string> dataDirectories, LootGame game = LootGame.SkyrimSE)
+    {
+        DataDirectories = dataDirectories;
+        Game = game;
+    }
+
+    public LootGame Game { get; }
+
+    public IReadOnlyList<string> DataDirectories { get; }
+
+    public string DataDirectory => DataDirectories[^1];
 
     public HashSet<string> Active { get; } = [];
 

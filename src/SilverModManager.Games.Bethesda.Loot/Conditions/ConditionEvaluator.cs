@@ -130,7 +130,7 @@ public sealed class ConditionEvaluator : IConditionEvaluator
     private bool PluginOnDisk(string path) => IsPluginName(path) && Resolve(path) is { } resolved && Exists(resolved);
 
     private IReadOnlyList<string> Entries(string parent) =>
-        ConditionPaths.ListDirectory(_context.DataDirectory, parent, _context.Game);
+        ConditionPaths.ListDirectory(_context.DataDirectories, parent, _context.Game);
 
     private Func<string, bool> IsMatch(string pattern)
     {

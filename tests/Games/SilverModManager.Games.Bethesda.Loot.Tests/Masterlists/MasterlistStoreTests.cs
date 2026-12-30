@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using SilverModManager.Games.Bethesda.Loot.Masterlists;
 
@@ -230,15 +231,36 @@ public class MasterlistStoreTests : IDisposable
     public async Task AFailureWritingTheMasterlistLeavesTheOldPair()
     {
         WriteOldPair();
-        // A directory where the masterlist's temp file belongs makes the write throw.
-        Directory.CreateDirectory(MasterlistCache + ".tmp");
+        var store = new CachingMasterlistStore(NexusMods.Paths.FileSystem.Shared.FromUnsanitizedFullPath(_dir), _bundled)
+        {
+            WriteFile = (path, content) =>
+            {
+                if (path.StartsWith(MasterlistCache, StringComparison.Ordinal))
+                    throw new IOException("masterlist write failed");
+                System.IO.File.WriteAllText(path, content);
+            },
+        };
 
-        (await RefreshWithNewPair()).Should().Be(MasterlistRefreshResult.Failed);
+        (await RefreshWithNewPair(store)).Should().Be(MasterlistRefreshResult.Failed);
 
         var current = Store().Current(Game);
         current.Masterlist.Should().Be(OldMasterlist);
         current.Prelude.Should().Be(OldPrelude);
         System.IO.File.ReadAllText(PreludeCache + ".etag").Should().Be("\"old-p\"");
+        Directory.GetFiles(Path.GetDirectoryName(PreludeCache)!, "*.tmp", SearchOption.AllDirectories).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AStaleTmpEntryDoesNotBlockARefresh()
+    {
+        WriteOldPair();
+        Directory.CreateDirectory(MasterlistCache + ".tmp");
+
+        (await RefreshWithNewPair()).Should().Be(MasterlistRefreshResult.Updated);
+
+        var current = Store().Current(Game);
+        current.Masterlist.Should().Be(ValidMasterlist);
+        current.Prelude.Should().Be(ValidPrelude);
     }
 
     [Fact]
@@ -318,6 +340,138 @@ public class MasterlistStoreTests : IDisposable
         current.Prelude.Should().Be(OldPrelude);
     }
 
+    [Fact]
+    public async Task ConcurrentRefreshesDoNotCollideOnSharedPreludeFiles()
+    {
+        const string skyrimSeMasterlist = "plugins:\n  - name: skyrimse.esp\n";
+        const string fallout4Masterlist = "plugins:\n  - name: fallout4.esp\n";
+        var skyrimSeCache = Path.Combine(_dir, "loot", "skyrimse", "masterlist.yaml");
+        var fallout4Cache = Path.Combine(_dir, "loot", "fallout4", "masterlist.yaml");
+
+        WriteCache(PreludeCache, OldPrelude, AfterLock, "\"old-p\"");
+        WriteCache(skyrimSeCache, OldMasterlist, AfterLock, "\"old-se\"");
+        WriteCache(fallout4Cache, OldMasterlist, AfterLock, "\"old-fo4\"");
+
+        using var firstBackedUpPrelude = new ManualResetEventSlim(false);
+        using var secondEnteredMove = new ManualResetEventSlim(false);
+        using var readerStarted = new ManualResetEventSlim(false);
+        using var readerFinished = new ManualResetEventSlim(false);
+        var moveExceptions = new ConcurrentBag<Exception>();
+        var firstMoverThread = 0;
+
+        var store = new CachingMasterlistStore(NexusMods.Paths.FileSystem.Shared.FromUnsanitizedFullPath(_dir), _bundled)
+        {
+            MoveFile = (from, to) =>
+            {
+                try
+                {
+                    System.IO.File.Move(from, to, overwrite: true);
+                }
+                catch (Exception e)
+                {
+                    moveExceptions.Add(e);
+                    throw;
+                }
+
+                if (from == PreludeCache && to.EndsWith(".bak", StringComparison.Ordinal)
+                    && Interlocked.CompareExchange(ref firstMoverThread, Environment.CurrentManagedThreadId, 0) == 0)
+                {
+                    firstBackedUpPrelude.Set();
+                    readerStarted.Wait(TimeSpan.FromSeconds(5));
+                    readerFinished.Wait(TimeSpan.FromMilliseconds(100));
+                    secondEnteredMove.Wait(TimeSpan.FromMilliseconds(150));
+                }
+                else if (Volatile.Read(ref firstMoverThread) is var owner && owner != 0
+                         && Environment.CurrentManagedThreadId != owner)
+                {
+                    secondEnteredMove.Set();
+                }
+            },
+        };
+
+        using var handler = new AsyncFakeHandler(r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            if (path.Contains("prelude")) return Ok(ValidPrelude, "\"new-p\"");
+            if (path.Contains("skyrimse")) return Ok(skyrimSeMasterlist, "\"new-se\"");
+            if (path.Contains("fallout4")) return Ok(fallout4Masterlist, "\"new-fo4\"");
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var skyrimClient = new HttpClient(handler, disposeHandler: false);
+        using var falloutClient = new HttpClient(handler, disposeHandler: false);
+
+        var skyrimRefresh = Task.Run(() => store.RefreshAsync(LootGame.SkyrimSE, skyrimClient, CancellationToken.None));
+        var falloutRefresh = Task.Run(() => store.RefreshAsync(LootGame.Fallout4, falloutClient, CancellationToken.None));
+        var reader = Task.Run(() =>
+        {
+            firstBackedUpPrelude.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            readerStarted.Set();
+            var content = store.Current(LootGame.SkyrimSE);
+            readerFinished.Set();
+            return content;
+        });
+
+        var results = await Task.WhenAll(skyrimRefresh, falloutRefresh);
+        var observedDuringSwap = await reader;
+
+        moveExceptions.Should().BeEmpty();
+        results.Should().NotContain(MasterlistRefreshResult.Failed);
+        observedDuringSwap.Prelude.Should().BeOneOf(OldPrelude, ValidPrelude);
+
+        var skyrimCurrent = store.Current(LootGame.SkyrimSE);
+        skyrimCurrent.Masterlist.Should().Be(skyrimSeMasterlist);
+        skyrimCurrent.Prelude.Should().Be(ValidPrelude);
+
+        var falloutCurrent = store.Current(LootGame.Fallout4);
+        falloutCurrent.Masterlist.Should().Be(fallout4Masterlist);
+        falloutCurrent.Prelude.Should().Be(ValidPrelude);
+
+        Directory.GetFiles(Path.GetDirectoryName(PreludeCache)!, "*", SearchOption.AllDirectories)
+            .Should().NotContain(f => f.EndsWith(".tmp") || f.EndsWith(".bak"));
+    }
+
+    [Fact]
+    public async Task CurrentDoesNotObserveMissingPreludeOrTornPairDuringSwap()
+    {
+        WriteOldPair();
+
+        using var preludeBackedUp = new ManualResetEventSlim(false);
+        using var readerStarted = new ManualResetEventSlim(false);
+        using var readerFinished = new ManualResetEventSlim(false);
+
+        var store = new CachingMasterlistStore(NexusMods.Paths.FileSystem.Shared.FromUnsanitizedFullPath(_dir), _bundled)
+        {
+            MoveFile = (from, to) =>
+            {
+                System.IO.File.Move(from, to, overwrite: true);
+                if (from == PreludeCache && to.EndsWith(".bak", StringComparison.Ordinal))
+                {
+                    preludeBackedUp.Set();
+                    readerStarted.Wait(TimeSpan.FromSeconds(5));
+                    readerFinished.Wait(TimeSpan.FromMilliseconds(150));
+                }
+            },
+        };
+
+        var refreshTask = Task.Run(() => RefreshWithNewPair(store));
+        var readerTask = Task.Run(() =>
+        {
+            preludeBackedUp.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            readerStarted.Set();
+            var content = store.Current(Game);
+            readerFinished.Set();
+            return content;
+        });
+
+        var refreshResult = await refreshTask;
+        var observed = await readerTask;
+
+        refreshResult.Should().Be(MasterlistRefreshResult.Updated);
+        var validPairs = new[] { (OldMasterlist, OldPrelude), (ValidMasterlist, ValidPrelude) };
+        validPairs.Should().Contain((observed.Masterlist, observed.Prelude));
+    }
+
     private static HttpResponseMessage Ok(string body, string etag)
     {
         var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
@@ -333,6 +487,15 @@ public class MasterlistStoreTests : IDisposable
         {
             Requests.Add(request);
             return Task.FromResult(respond(request));
+        }
+    }
+
+    private sealed class AsyncFakeHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            return respond(request);
         }
     }
 }

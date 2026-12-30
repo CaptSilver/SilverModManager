@@ -111,6 +111,26 @@ public static class ConditionPaths
         }
     }
 
+    /// <summary>
+    /// <see cref="ListDirectory(string, string, LootGame)"/> over several data directories, lowest priority first.
+    /// Names that appear in more than one directory (ignoring case) are returned once, keeping the spelling from the
+    /// highest-priority directory.
+    /// </summary>
+    public static IReadOnlyList<string> ListDirectory(IReadOnlyList<string> dataDirectories, string parent, LootGame game)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<string>();
+        for (var i = dataDirectories.Count - 1; i >= 0; i--)
+        {
+            foreach (var name in ListDirectory(dataDirectories[i], parent, game))
+            {
+                if (seen.Add(name)) entries.Add(name);
+            }
+        }
+
+        return entries;
+    }
+
     /// <summary>Whether a missing <paramref name="path"/> may be stored as <c>&lt;path&gt;.ghost</c> for this game.</summary>
     public static bool ShouldTryGhost(LootGame game, string path) =>
         game.AllowsGhostedPlugins() && HasUnghostedPluginExtension(game, path);

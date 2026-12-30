@@ -337,4 +337,32 @@ public class ConditionPathsTests : IDisposable
         ConditionPaths.ListDirectory(_data.Path, "missing", LootGame.SkyrimSE).Should().BeEmpty();
         ConditionPaths.ListDirectory(_data.Path, "file.txt", LootGame.SkyrimSE).Should().BeEmpty();
     }
+
+    [Fact]
+    public void ListDirectory_AcrossDataDirectoriesAggregatesAndDeduplicatesIgnoringCase()
+    {
+        var first = _data.CreateDirectory("base");
+        var second = _data.CreateDirectory("override");
+        _data.Write("base/Textures/a.dds");
+        _data.Write("base/Textures/shared.dds");
+        _data.Write("base/Textures/ghosted.esp.ghost");
+        _data.Write("override/textures/SHARED.DDS");
+        _data.Write("override/textures/Ghosted.esp");
+        _data.Write("override/textures/b.dds");
+
+        ConditionPaths.ListDirectory([first, second], "textures", LootGame.SkyrimSE)
+            .Should().BeEquivalentTo("a.dds", "SHARED.DDS", "Ghosted.esp", "b.dds");
+    }
+
+    [Fact]
+    public void ListDirectory_AcrossDataDirectoriesReturnsEmptyWhenParentIsMissingOrRefused()
+    {
+        var first = _data.CreateDirectory("Game/base");
+        var second = _data.CreateDirectory("Game/override");
+        _data.Write("outside.esp");
+
+        ConditionPaths.ListDirectory([first, second], "missing", LootGame.OpenMW).Should().BeEmpty();
+        ConditionPaths.ListDirectory([first, second], "../..", LootGame.OpenMW).Should().BeEmpty();
+        ConditionPaths.ListDirectory([], ".", LootGame.OpenMW).Should().BeEmpty();
+    }
 }
