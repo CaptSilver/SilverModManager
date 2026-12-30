@@ -329,14 +329,28 @@ public class OfflineCollectionInstallTests(ITestOutputHelper helper) : ACyberpun
         var (file, revision, items) = await CreateCollection(mods);
         var loadout = await CreateLoadout();
 
-        var job = InstallCollectionJob.Create(ServiceProvider, loadout, file, revision, items);
+        var definition = new InstallCollectionJob
+        {
+            Group = CollectionDownloader.GetCollectionGroup(revision, loadout, Connection.Db),
+            Items = items,
+            TargetLoadout = loadout,
+            SourceCollection = file,
+            RevisionMetadata = revision,
+            ServiceProvider = ServiceProvider,
+            Connection = Connection,
+            FileStore = ServiceProvider.GetRequiredService<IFileStore>(),
+            LibraryService = LibraryService,
+            LoadoutManager = LoadoutManager,
+            NexusModsLibrary = ServiceProvider.GetRequiredService<SilverModManager.Networking.NexusWebApi.NexusModsLibrary>(),
+            Logger = ServiceProvider.GetRequiredService<ILogger<InstallCollectionJob>>(),
+        };
         var snapshots = new List<CollectionInstallProgress.Snapshot>();
-        using var subscription = job.JobDefinition.Progress.Changes.Subscribe(snapshots.Add);
-        // The job can have started its mods before this line runs, so each row's state is read when it reaches the
-        // subscription and then followed.
+        using var subscription = definition.Progress.Changes.Subscribe(snapshots.Add);
+        // Subscribe before starting the job so every row is observed from Waiting through Installing to Installed,
+        // even when fast saved-choices FOMOD installs finish immediately on worker threads.
         var steps = new ConcurrentQueue<(string Name, ModInstallState State)>();
         using var rowSubscriptions = new CompositeDisposable();
-        using var rowSteps = job.JobDefinition.Progress.Mods.Connect().Subscribe(changes =>
+        using var rowSteps = definition.Progress.Mods.Connect().Subscribe(changes =>
         {
             foreach (var change in changes.Where(static change => change.Reason == ChangeReason.Add))
             {
@@ -345,6 +359,7 @@ public class OfflineCollectionInstallTests(ITestOutputHelper helper) : ACyberpun
                 rowSubscriptions.Add(row.Changed.Subscribe(state => steps.Enqueue((row.Name, state.State))));
             }
         });
+        var job = ServiceProvider.GetRequiredService<IJobMonitor>().Begin<InstallCollectionJob, NexusCollectionLoadoutGroup.ReadOnly>(definition);
         await AwaitJob(job);
 
         // The job starts on the thread pool, so subscribing can still replay the empty snapshot from before it began.

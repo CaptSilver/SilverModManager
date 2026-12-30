@@ -644,7 +644,7 @@ internal partial class LoadoutManager : ILoadoutManager
         tx.Add(new ApplyGroupRulesTxFunc(targetLoadout, new RuleDelta { NewGroups = [groupId] }));
 
         var result = await tx.Commit();
-        return LoadoutItemGroup.Load(result.Db, groupId);
+        return LoadoutItemGroup.Load(result.Db, result[groupId]);
     }
 
     public IJobTask<IInstallLoadoutItemJob, InstallLoadoutItemJobResult> InstallItem(

@@ -99,21 +99,23 @@ internal sealed class LocalCollectionInstaller(
         bool unattended,
         CancellationToken token)
     {
-        var hasLibraryId = !string.IsNullOrWhiteSpace(entry.LibraryItemId);
-        var hasFile = !string.IsNullOrWhiteSpace(entry.File);
-        if (hasLibraryId == hasFile)
-            throw new LoadoutVerbRefusedException("Specify exactly one of LibraryItemId or File.");
+        var libraryItemId = string.IsNullOrWhiteSpace(entry.LibraryItemId) ? null : entry.LibraryItemId.Trim();
+        var file = string.IsNullOrWhiteSpace(entry.File) ? null : entry.File.Trim();
 
         LibraryItem.ReadOnly libraryItem;
-        if (hasLibraryId)
+        if (libraryItemId is not null && file is null)
         {
-            libraryItem = ResolveLibraryItem(connection.Db, entry.LibraryItemId!.Trim());
+            libraryItem = ResolveLibraryItem(connection.Db, libraryItemId);
+        }
+        else if (file is not null && libraryItemId is null)
+        {
+            var path = fileSystem.FromUnsanitizedFullPath(file);
+            var localFile = await libraryService.AddLocalFile(path, new LoadoutAcquisition(loadout.LoadoutId));
+            libraryItem = localFile.AsLibraryFile().AsLibraryItem();
         }
         else
         {
-            var path = fileSystem.FromUnsanitizedFullPath(entry.File!.Trim());
-            var localFile = await libraryService.AddLocalFile(path, new LoadoutAcquisition(loadout.LoadoutId));
-            libraryItem = localFile.AsLibraryFile().AsLibraryItem();
+            throw new LoadoutVerbRefusedException("Specify exactly one of LibraryItemId or File.");
         }
 
         var nameOverride = string.IsNullOrWhiteSpace(entry.Name) ? null : entry.Name.Trim();
@@ -127,13 +129,7 @@ internal sealed class LocalCollectionInstaller(
             var fomodInstaller = loadout.InstallationInstance.GetGame().LibraryItemInstallers.OfType<FomodXmlInstaller>().FirstOrDefault()
                 ?? throw new LoadoutVerbRefusedException($"Game '{loadout.Installation.Name}' has no FOMOD installer.");
 
-            var existingIds = CollectionGroup.Load(connection.Db, collectionId)
-                .AsLoadoutItemGroup()
-                .Children
-                .Select(c => c.Id)
-                .ToHashSet();
-
-            await loadoutManager.InstallItemWrapper(loadout.LoadoutId, async tx =>
+            return await loadoutManager.InstallItemWrapper(loadout.LoadoutId, async tx =>
             {
                 var loadoutItemGroup = new LoadoutItemGroup.New(tx, out var id)
                 {
@@ -169,13 +165,6 @@ internal sealed class LocalCollectionInstaller(
 
                 return LoadoutItemGroupId.From(id.Value);
             });
-
-            // LoadoutManager.InstallItemWrapper returns an un-remapped temp ID today, so resolve the committed group directly.
-            return CollectionGroup.Load(connection.Db, collectionId)
-                .AsLoadoutItemGroup()
-                .Children
-                .OfTypeLoadoutItemGroup()
-                .Single(g => !existingIds.Contains(g.Id));
         }
 
         var result = await loadoutManager.InstallItem(

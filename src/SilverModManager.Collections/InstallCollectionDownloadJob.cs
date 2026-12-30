@@ -156,13 +156,18 @@ public class InstallCollectionDownloadJob : IJobDefinitionWithStart<InstallColle
             tx.Add(fileToPatch.Id, LoadoutFile.Size, patchedFile.PatchedFileHashes.Size);
         }
 
-        // Add missing data from the collection to the item
-        tx.Add(group.Id, LoadoutItem.Name, CollectionMod.Source.LogicalFilename ?? CollectionMod.Name);
-        tx.Add(group.Id, NexusCollectionItemLoadoutGroup.Download, Item);
-        tx.Add(group.Id, NexusCollectionItemLoadoutGroup.IsRequired, Item.IsRequired);
+        // Add missing data from the collection to the item. InstallBundledMod, InstallFomodWithPredefinedChoices,
+        // and InstallReplicatedMod already stamp NexusCollectionItemLoadoutGroup with Item.Name in their own
+        // transactions; only LoadoutManager.InstallItem returns a plain group missing those attributes.
+        if (!group.TryGetAsNexusCollectionItemLoadoutGroup(out _))
+        {
+            tx.Add(group.Id, LoadoutItem.Name, CollectionMod.Source.LogicalFilename ?? CollectionMod.Name);
+            tx.Add(group.Id, NexusCollectionItemLoadoutGroup.Download, Item);
+            tx.Add(group.Id, NexusCollectionItemLoadoutGroup.IsRequired, Item.IsRequired);
+        }
 
-        var result = await tx.Commit();
-        if (OrderManifest is not { } root) return new LoadoutItemGroup.ReadOnly(result.Db, group.Id);
+        var db = tx.IsEmpty ? group.Db : (await tx.Commit()).Db;
+        if (OrderManifest is not { } root) return LoadoutItemGroup.Load(db, group.LoadoutItemGroupId);
 
         // The row and its stamp are gone, so the replacement must be finished even when placing the mod throws or is cancelled;
         // nothing else knows which old version this mod takes the place of. It only acts when the new version is installed.

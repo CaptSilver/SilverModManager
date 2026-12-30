@@ -1,14 +1,17 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NexusMods.Paths;
+using NSubstitute;
 using SilverModManager.Abstractions.Collections;
 using SilverModManager.Abstractions.GuidedInstallers;
 using SilverModManager.Abstractions.Library.Installers;
 using SilverModManager.Abstractions.Loadouts;
+using SilverModManager.Abstractions.Loadouts.Synchronizers;
 using SilverModManager.Abstractions.Loadouts.Verbs;
 using SilverModManager.Games.AdvancedInstaller;
 using SilverModManager.Games.FOMOD;
 using SilverModManager.Games.TestFramework;
+using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Library;
 using SilverModManager.Sdk.Loadouts;
 using Xunit;
@@ -148,6 +151,90 @@ public class LocalCollectionInstallerTests(ITestOutputHelper helper) : ACyberpun
         files.Should().NotContain("g1p2f1.out.esp");
         _guidedInstaller.Prompts.SelectMany(p => p.Steps).Should().BeEmpty();
         _manualInstaller.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task InstallOne_FomodWithPresetChoices_ConcurrentInstallsIntoSameCollection_ReturnDistinctGroups()
+    {
+        var loadout = await CreateLoadout();
+        var collection = await LocalCollectionInstaller.CreateLocalCollectionAsync(Connection, loadout, "ConcurrentFomodTarget");
+        var archive = await RegisterLocalArchive(FileSystem.GetKnownPath(KnownPath.EntryDirectory).Combine("TestCasesPacked/ComplexInstaller.fomod"));
+        var item = archive.AsLibraryFile().AsLibraryItem();
+        FomodOption[] choices =
+        [
+            new FomodOption
+            {
+                name = "Step 1",
+                groups =
+                [
+                    new FomodGroup
+                    {
+                        name = "Group 1",
+                        choices = [new FomodChoice { name = "Step 1 Group 1 Plugin 1", idx = 0 }],
+                    },
+                ],
+            },
+            new FomodOption
+            {
+                name = "Step 2",
+                groups =
+                [
+                    new FomodGroup
+                    {
+                        name = "Group 1",
+                        choices = [new FomodChoice { name = "Step 2 Group 1 Plugin 1", idx = 0 }],
+                    },
+                ],
+            },
+        ];
+
+        var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bothCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredCount = 0;
+        var committedCount = 0;
+
+        var synchronizingLoadoutManager = Substitute.For<ILoadoutManager>();
+        synchronizingLoadoutManager
+            .InstallItemWrapper(Arg.Any<LoadoutId>(), Arg.Any<Func<ITransaction, Task<LoadoutItemGroupId>>>())
+            .Returns(async call =>
+            {
+                if (Interlocked.Increment(ref enteredCount) == 2)
+                    bothEntered.TrySetResult();
+                await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                var committed = await LoadoutManager.InstallItemWrapper(
+                    call.Arg<LoadoutId>(),
+                    call.Arg<Func<ITransaction, Task<LoadoutItemGroupId>>>());
+
+                if (Interlocked.Increment(ref committedCount) == 2)
+                    bothCommitted.TrySetResult();
+                await bothCommitted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                return committed;
+            });
+
+        var concurrentInstaller = new LocalCollectionInstaller(Connection, LibraryService, synchronizingLoadoutManager, FileSystem);
+        var currentLoadout = Loadout.Load(Connection.Db, loadout);
+        var first = concurrentInstaller.InstallOneAsync(
+            new LocalCollectionInstallEntry(item.Id.ToString(), null, "Preset A", choices),
+            currentLoadout,
+            collection.CollectionGroupId,
+            unattended: true,
+            CancellationToken.None);
+        var second = concurrentInstaller.InstallOneAsync(
+            new LocalCollectionInstallEntry(item.Id.ToString(), null, "Preset B", choices),
+            currentLoadout,
+            collection.CollectionGroupId,
+            unattended: true,
+            CancellationToken.None);
+
+        var installed = await Task.WhenAll(first, second);
+
+        installed[0].IsValid().Should().BeTrue();
+        installed[1].IsValid().Should().BeTrue();
+        installed[0].Id.Should().NotBe(installed[1].Id);
+        installed.Select(g => g.AsLoadoutItem().Name).Should().Equal("Preset A", "Preset B");
+        installed.Should().OnlyContain(g => g.Children.OfTypeLoadoutItemWithTargetPath().Any());
     }
 
     [Fact]
