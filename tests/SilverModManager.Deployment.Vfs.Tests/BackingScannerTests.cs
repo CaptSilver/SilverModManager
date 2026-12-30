@@ -195,4 +195,119 @@ public class BackingScannerTests : IDisposable
         FluentActions.Invoking(() => handle.OpenFile(RelativePath.FromUnsanitizedInput("dir/secret.txt"), FileAccess.Read))
             .Should().Throw<IOException>();
     }
+
+    private static int CountOpenFdsFor(AbsolutePath directory)
+    {
+        var canonical = Path.GetFullPath(directory.ToString());
+        if (File.ResolveLinkTarget(canonical, returnFinalTarget: true) is { } resolved)
+            canonical = resolved.FullName;
+
+        var count = 0;
+        foreach (var fd in Directory.EnumerateFileSystemEntries("/proc/self/fd"))
+        {
+            try
+            {
+                var target = File.ResolveLinkTarget(fd, returnFinalTarget: false);
+                if (target is not null && string.Equals(target.FullName, canonical, StringComparison.Ordinal))
+                    count++;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return count;
+    }
+
+    [Fact]
+    public async Task ScanByDescriptor_DeduplicatesTargetParentHandlesAcrossManyFileSymlinks()
+    {
+        var outside = _root.Combine("elsewhere");
+        outside.CreateDirectory();
+        var game = _root.Combine("game");
+        game.CreateDirectory();
+
+        const int fileCount = 20;
+        for (var i = 0; i < fileCount; i++)
+        {
+            var real = outside.Combine($"real-{i:D2}.bin");
+            await real.WriteAllBytesAsync([(byte)i, (byte)(i + 1)]);
+            File.CreateSymbolicLink(game.Combine($"link-{i:D2}.bin").ToString(), real.ToString());
+        }
+
+        var moved = _root.Combine("moved");
+        using (var handle = DirectoryHandle.Open(game))
+        {
+            var entries = new BackingScanner().Scan(handle);
+            entries.Should().HaveCount(fileCount);
+
+            CountOpenFdsFor(outside).Should().Be(1, "all symlinks into the same target parent must share one DirectoryHandle fd");
+
+            // All files remain readable through the single shared handle after moving the target folder.
+            Directory.Move(outside.ToString(), moved.ToString());
+            for (var i = 0; i < fileCount; i++)
+            {
+                using var file = handle.OpenFile(RelativePath.FromUnsanitizedInput($"link-{i:D2}.bin"), FileAccess.Read);
+                var buffer = new byte[2];
+                RandomAccess.Read(file, buffer, 0).Should().Be(2);
+                buffer.Should().Equal((byte)i, (byte)(i + 1));
+            }
+        }
+
+        CountOpenFdsFor(moved).Should().Be(0, "disposing the root handle closes the shared parent handle cleanly");
+    }
+
+    [Fact]
+    public void Attach_DisposesReplacedHandleWhenOverwritingKey()
+    {
+        var rootDir = _root.Combine("root");
+        var firstDir = _root.Combine("first");
+        var secondDir = _root.Combine("second");
+        rootDir.CreateDirectory();
+        firstDir.CreateDirectory();
+        secondDir.CreateDirectory();
+
+        using var root = DirectoryHandle.Open(rootDir);
+        var first = DirectoryHandle.Open(firstDir);
+        var second = DirectoryHandle.Open(secondDir);
+        var key = RelativePath.FromUnsanitizedInput("sub");
+
+        root.Attach(key, first);
+        root.Attach(key, second);
+
+        first.Handle.IsClosed.Should().BeTrue("overwriting an attached directory must dispose the replaced handle");
+        second.Handle.IsClosed.Should().BeFalse();
+
+        root.Dispose();
+        second.Handle.IsClosed.Should().BeTrue();
+    }
+
+    [Fact]
+    public void AttachFile_DisposesReplacedHandleOnlyWhenNoLongerShared()
+    {
+        var rootDir = _root.Combine("root");
+        var sharedDir = _root.Combine("shared");
+        var other1Dir = _root.Combine("other1");
+        var other2Dir = _root.Combine("other2");
+        rootDir.CreateDirectory();
+        sharedDir.CreateDirectory();
+        other1Dir.CreateDirectory();
+        other2Dir.CreateDirectory();
+
+        using var root = DirectoryHandle.Open(rootDir);
+        var shared = DirectoryHandle.Open(sharedDir);
+        var other1 = DirectoryHandle.Open(other1Dir);
+        var other2 = DirectoryHandle.Open(other2Dir);
+
+        root.AttachFile(RelativePath.FromUnsanitizedInput("a.bin"), shared, "a.bin");
+        root.AttachFile(RelativePath.FromUnsanitizedInput("b.bin"), shared, "b.bin");
+
+        root.AttachFile(RelativePath.FromUnsanitizedInput("a.bin"), other1, "a.bin");
+        shared.Handle.IsClosed.Should().BeFalse("b.bin still references the shared handle");
+
+        root.AttachFile(RelativePath.FromUnsanitizedInput("b.bin"), other2, "b.bin");
+        shared.Handle.IsClosed.Should().BeTrue("once no entry references the replaced handle it must be disposed");
+
+        root.Dispose();
+        other1.Handle.IsClosed.Should().BeTrue();
+        other2.Handle.IsClosed.Should().BeTrue();
+    }
 }

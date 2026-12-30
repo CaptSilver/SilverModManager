@@ -1,3 +1,4 @@
+using System.Text;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Loadouts;
@@ -5,9 +6,11 @@ using SilverModManager.Games.TestFramework;
 using NexusMods.Hashing.xxHash3;
 using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
+using SilverModManager.Sdk;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Hashes;
 using SilverModManager.Sdk.Loadouts;
+using SilverModManager.Sdk.Settings;
 
 namespace SilverModManager.Deployment.Vfs.Tests;
 
@@ -250,19 +253,98 @@ public class VfsCatalogTests(ITestOutputHelper helper) : AStubbedGameIsolatedTes
     }
 
     [Fact]
-    public async Task TheFactoryHandsPromotersTheCatalogBackedHasher()
+    public async Task TheFactoryHandsPromotersTheDirectHasher()
     {
         var installation = await Installation();
 
         var promoter = ServiceProvider.GetRequiredService<StagingPromoterFactory>().For(installation, new GamePath(LocationId.Game, RelativePath.Empty));
 
-        promoter.Hasher.Should().BeOfType<CatalogBackedHasher>();
+        promoter.Hasher.Should().BeOfType<XxHash3FileHasher>();
     }
 
     [Fact]
     public void TheGraphHoldsNoStagingPromoter()
     {
         ServiceProvider.GetService<StagingPromoter>().Should().BeNull("a promoter belongs to one installation, so the factory is what the container holds");
+    }
+
+    [Fact]
+    public async Task PromotingStagedFilesThroughTheFactoryLeavesNoDeadCatalogRows()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var installation = Loadout.Load(Connection.Db, loadout.LoadoutId).InstallationId;
+
+        var settings = ServiceProvider.GetRequiredService<ISettingsManager>();
+        var fileSystem = ServiceProvider.GetRequiredService<IFileSystem>();
+        var stagingName = $"vfs-catalog-promote-{Guid.NewGuid():N}";
+        settings.Set(new VfsSettings { StagingLocation = new ConfigurablePath(KnownPath.TempDirectory, stagingName) });
+        var stagingLocation = settings.Get<VfsSettings>().StagingLocation.ToPath(fileSystem);
+        try
+        {
+            var staging = new StagingDirectory(stagingLocation, installation);
+            for (var i = 0; i < 5; i++)
+            {
+                var file = staging.PathFor(RelativePath.FromUnsanitizedInput($"Data/staged-{i}.txt"));
+                file.Parent.CreateDirectory();
+                File.WriteAllText(file.ToString(), $"payload-{i}");
+            }
+
+            var promoter = ServiceProvider.GetRequiredService<StagingPromoterFactory>()
+                .For(installation, new GamePath(LocationId.Game, RelativePath.Empty));
+            var result = await promoter.Promote(loadout.LoadoutId);
+
+            result.Status.Should().Be(PromotionStatus.Promoted);
+            VfsCatalogEntry.FindByInstallation(Connection.Db, installation).Should().BeEmpty(
+                "ephemeral staged files are deleted right after promotion and must not leave dead catalog rows");
+        }
+        finally
+        {
+            if (stagingLocation.DirectoryExists()) stagingLocation.DeleteDirectory(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FindChangedThroughTheFactoryDetectsSameSizeTamperWithMatchingFingerprint()
+    {
+        await LoadoutManager.ManageInstallation(GameInstallation);
+        var loadout = await CreateLoadout();
+        var installation = Loadout.Load(Connection.Db, loadout.LoadoutId).InstallationId;
+
+        var settings = ServiceProvider.GetRequiredService<ISettingsManager>();
+        var fileSystem = ServiceProvider.GetRequiredService<IFileSystem>();
+        var stagingName = $"vfs-catalog-tamper-{Guid.NewGuid():N}";
+        settings.Set(new VfsSettings { StagingLocation = new ConfigurablePath(KnownPath.TempDirectory, stagingName) });
+        var stagingLocation = settings.Get<VfsSettings>().StagingLocation.ToPath(fileSystem);
+        try
+        {
+            var staging = new StagingDirectory(stagingLocation, installation);
+            var relative = RelativePath.FromUnsanitizedInput("Data/a.txt");
+            var stagedFile = staging.PathFor(relative);
+            stagedFile.Parent.CreateDirectory();
+            File.WriteAllBytes(stagedFile.ToString(), Encoding.UTF8.GetBytes("omega"));
+
+            // Seed the catalog with the original hash under the tampered file's exact stat fingerprint
+            // (matching what happens on a same-size overwrite within a single filesystem timestamp tick).
+            var originalHash = Hash.From(System.IO.Hashing.XxHash3.HashToUInt64("alpha"u8));
+            var stat = ServiceProvider.GetRequiredService<IBackingScanner>().Stat(stagedFile)!.Value;
+            var catalog = ServiceProvider.GetRequiredService<IVfsCatalog>();
+            await Record(catalog, installation, stagedFile, FileFingerprint.From(stat), originalHash);
+
+            new PromotionJournal(installation, loadout.LoadoutId, new GamePath(LocationId.Game, RelativePath.Empty), [
+                new JournalEntry(relative, JournalEntryKind.File, Size.From(5), FileIdentity.XxHash3(originalHash), 0x1a4),
+            ]).Write(staging.JournalFile);
+
+            var promoter = ServiceProvider.GetRequiredService<StagingPromoterFactory>()
+                .For(installation, new GamePath(LocationId.Game, RelativePath.Empty));
+            var result = await promoter.Recover();
+
+            result.Status.Should().Be(PromotionStatus.Blocked, "FindChanged must verify real file bytes rather than trusting a stat-only catalog hit");
+        }
+        finally
+        {
+            if (stagingLocation.DirectoryExists()) stagingLocation.DeleteDirectory(recursive: true);
+        }
     }
 
     public void Dispose()

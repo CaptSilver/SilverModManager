@@ -676,4 +676,119 @@ public class CopyOnWriteTests : IDisposable
         second.Delete("Data/Sub").Ok.Should().BeTrue();
         (await Mount()).Resolve("Data/Sub").Error.Should().Be(Errno.ENOENT);
     }
+
+    [Fact]
+    public async Task AnOpenReadOnlyHandleSeesWritesMadeAfterCopyOnWrite()
+    {
+        WriteBacking("Data/vanilla.txt", "vanilla");
+        var kernel = await Mount();
+
+        var ro = kernel.Open("Data/vanilla.txt", VfsOpenFlags.Read).Value!;
+        var originalHandle = ro.Handle;
+        try
+        {
+            Encoding.UTF8.GetString(kernel.Read(ro, 0, 4096).Value!).Should().Be("vanilla");
+
+            WriteThrough(kernel, "Data/vanilla.txt", "changed-after-open");
+
+            Encoding.UTF8.GetString(kernel.Read(ro, 0, 4096).Value!).Should().Be("changed-after-open");
+            originalHandle.IsClosed.Should().BeFalse("prior handles must stay alive until Release so concurrent splices cannot hit a disposed descriptor");
+        }
+        finally
+        {
+            kernel.Release(ro);
+        }
+
+        originalHandle.IsClosed.Should().BeTrue();
+        ro.Handle.IsClosed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnOpenReadOnlyHandleToALooseStoreFileSeesWritesMadeAfterCopyOnWrite()
+    {
+        var source = LooseSource("Data/mod.esp", "mod");
+        var kernel = await Mount(source);
+
+        var ro = kernel.Open("Data/mod.esp", VfsOpenFlags.Read).Value!;
+        try
+        {
+            Encoding.UTF8.GetString(kernel.Read(ro, 0, 4096).Value!).Should().Be("mod");
+
+            WriteThrough(kernel, "Data/mod.esp", "MODIFIED");
+
+            Encoding.UTF8.GetString(kernel.Read(ro, 0, 4096).Value!).Should().Be("MODIFIED");
+        }
+        finally
+        {
+            kernel.Release(ro);
+        }
+    }
+
+    [Fact]
+    public async Task AnOpenReadOnlyHandleStaysOnItsOriginalFileAfterUnlinkAndRecreate()
+    {
+        WriteBacking("Data/vanilla.txt", "vanilla");
+        var kernel = await Mount();
+
+        var ro = kernel.Open("Data/vanilla.txt", VfsOpenFlags.Read).Value!;
+        try
+        {
+            kernel.Delete("Data/vanilla.txt").Ok.Should().BeTrue();
+            var created = kernel.Create("Data/vanilla.txt", 0x1A4, VfsOpenFlags.Write).Value;
+            kernel.Write(created.File, 0, Bytes("recreated"));
+            kernel.Release(created.File);
+
+            Encoding.UTF8.GetString(kernel.Read(ro, 0, 4096).Value!).Should().Be("vanilla");
+        }
+        finally
+        {
+            kernel.Release(ro);
+        }
+    }
+
+    [Fact]
+    public async Task ReadingFromAFaultedOrClosedHandleReturnsErrnoInsteadOfThrowing()
+    {
+        WriteBacking("Data/vanilla.txt", "vanilla");
+        WriteBacking("Data/unreadable.txt", "secret");
+        var kernel = await Mount();
+
+        var closed = kernel.Open("Data/vanilla.txt", VfsOpenFlags.Read).Value!;
+        closed.Handle.Dispose();
+        var closedResult = kernel.Operations.Read(closed, 0, 16);
+        closedResult.Ok.Should().BeFalse();
+        closedResult.Error.Should().Be(Errno.EBADF);
+        kernel.Release(closed);
+
+        // Missing staged target on CoW refresh surfaces IOException as ENOENT rather than throwing.
+        var roMissing = kernel.Open("Data/vanilla.txt", VfsOpenFlags.Read).Value!;
+        try
+        {
+            WriteThrough(kernel, "Data/vanilla.txt", "staged");
+            File.Delete(_staging.PathFor(RelativePath.FromUnsanitizedInput("Data/vanilla.txt")).ToString());
+            var missingResult = kernel.Operations.Read(roMissing, 0, 16);
+            missingResult.Ok.Should().BeFalse();
+            missingResult.Error.Should().Be(Errno.ENOENT);
+        }
+        finally
+        {
+            kernel.Release(roMissing);
+        }
+
+        // Unreadable staged target on CoW refresh surfaces UnauthorizedAccessException as EACCES.
+        var roDenied = kernel.Open("Data/unreadable.txt", VfsOpenFlags.Read).Value!;
+        try
+        {
+            WriteThrough(kernel, "Data/unreadable.txt", "staged-secret");
+            var stagedPath = _staging.PathFor(RelativePath.FromUnsanitizedInput("Data/unreadable.txt")).ToString();
+            File.SetUnixFileMode(stagedPath, UnixFileMode.None);
+            var deniedResult = kernel.Operations.Read(roDenied, 0, 16);
+            deniedResult.Ok.Should().BeFalse();
+            deniedResult.Error.Should().Be(Errno.EACCES);
+        }
+        finally
+        {
+            kernel.Release(roDenied);
+        }
+    }
 }

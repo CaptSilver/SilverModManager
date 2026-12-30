@@ -385,7 +385,15 @@ public sealed class VfsTree : IVfsOperations, IDisposable
             var handle = source.Backing is { } backing
                 ? backing.OpenFile(source.Path, FileAccess.Read)
                 : File.OpenHandle(source.RealPath.GetValueOrDefault().ToString(), FileMode.Open, writing ? FileAccess.ReadWrite : FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if ((flags & VfsOpenFlags.Truncate) != 0) RandomAccess.SetLength(handle, 0);
+            try
+            {
+                if ((flags & VfsOpenFlags.Truncate) != 0) RandomAccess.SetLength(handle, 0);
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
             return VfsResult<VfsOpenFile>.Success(new VfsOpenFile
             {
                 Ino = ino,
@@ -393,6 +401,8 @@ public sealed class VfsTree : IVfsOperations, IDisposable
                 RealPath = source.RealPath.GetValueOrDefault(),
                 Writable = writing,
                 KeepCache = _policy.KeepCache,
+                Node = node,
+                FromStaging = source.FromStaging,
             });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return VfsResult<VfsOpenFile>.Failure(ErrnoOf(ex)); }
@@ -408,14 +418,75 @@ public sealed class VfsTree : IVfsOperations, IDisposable
     public VfsResult<VfsReadReply> Read(VfsOpenFile file, ulong offset, int size)
     {
         if (size < 0) return VfsResult<VfsReadReply>.Failure(Errno.EINVAL);
-        var length = (ulong)RandomAccess.GetLength(file.Handle);
-        var available = offset >= length ? 0 : length - offset;
-        return VfsResult<VfsReadReply>.Success(VfsReadReply.FromHandle(file.Handle, offset, (int)Math.Min((ulong)size, available)));
+
+        try
+        {
+            var handle = RefreshReadHandle(file);
+            var length = (ulong)RandomAccess.GetLength(handle);
+            var available = offset >= length ? 0 : length - offset;
+            return VfsResult<VfsReadReply>.Success(VfsReadReply.FromHandle(handle, offset, (int)Math.Min((ulong)size, available)));
+        }
+        catch (ObjectDisposedException)
+        {
+            return VfsResult<VfsReadReply>.Failure(Errno.EBADF);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return VfsResult<VfsReadReply>.Failure(ErrnoOf(ex));
+        }
+    }
+
+    // If a read-only handle was opened before copy-on-write moved the inode to staging, switch it to
+    // the staged copy so reads see subsequent writes through other handles to the same inode.
+    private Microsoft.Win32.SafeHandles.SafeFileHandle RefreshReadHandle(VfsOpenFile file)
+    {
+        if (file.Writable) return file.Handle;
+
+        Microsoft.Win32.SafeHandles.SafeFileHandle currentHandle;
+        AbsolutePath? stagedPath = null;
+        lock (_gate)
+        {
+            currentHandle = file.Handle;
+            if (!file.Released
+                && !file.FromStaging
+                && _byIno.TryGetValue(file.Ino, out var found)
+                && found is VfsFile node
+                && (file.Node is null || ReferenceEquals(file.Node, node))
+                && node.Source is { FromStaging: true, RealPath: { } real }
+                && file.RealPath != real)
+            {
+                stagedPath = real;
+            }
+        }
+
+        if (stagedPath is not { } target) return currentHandle;
+
+        var reopened = File.OpenHandle(target.ToString(), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var switched = false;
+        try
+        {
+            lock (_gate)
+            {
+                if (!file.Released && !file.FromStaging && file.RealPath != target)
+                {
+                    file.SwitchHandle(reopened, target);
+                    switched = true;
+                    return reopened;
+                }
+                return file.Handle;
+            }
+        }
+        finally
+        {
+            if (!switched) reopened.Dispose();
+        }
     }
 
     public VfsResult Release(VfsOpenFile file)
     {
-        file.Handle.Dispose();
+        List<Microsoft.Win32.SafeHandles.SafeFileHandle> handles;
+        lock (_gate) handles = file.TakeHandlesForRelease();
+        foreach (var handle in handles) handle.Dispose();
         return VfsResult.Success;
     }
 
@@ -549,7 +620,14 @@ public sealed class VfsTree : IVfsOperations, IDisposable
                 catch
                 {
                     handle.Dispose();
-                    if (real.FileExists) File.Delete(real.ToString());
+                    try
+                    {
+                        if (real.FileExists) File.Delete(real.ToString());
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Logger.LogWarning(ex, "Could not remove partial staged file {Path} after Create failed", real);
+                    }
                     throw;
                 }
 
@@ -565,7 +643,7 @@ public sealed class VfsTree : IVfsOperations, IDisposable
                 _byIno[file.Ino] = file;
                 InvalidateName(directory.Ino, name);
 
-                var open = new VfsOpenFile { Ino = file.Ino, Handle = handle, RealPath = real, Writable = true, KeepCache = _policy.KeepCache };
+                var open = new VfsOpenFile { Ino = file.Ino, Handle = handle, RealPath = real, Writable = true, KeepCache = _policy.KeepCache, Node = file, FromStaging = true };
                 return VfsResult<(VfsEntry, VfsOpenFile)>.Success((EntryFor(file), open));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return VfsResult<(VfsEntry, VfsOpenFile)>.Failure(ErrnoOf(ex)); }

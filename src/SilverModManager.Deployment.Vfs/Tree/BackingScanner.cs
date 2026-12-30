@@ -72,7 +72,8 @@ public sealed class BackingScanner : IBackingScanner
 
         var entries = new List<BackingEntry>();
         var visited = new HashSet<(ulong Device, ulong Inode)> { (rootStat.Device, rootStat.Inode) };
-        Walk(root, root, string.Empty, RelativePath.Empty, entries, visited);
+        var fileParents = new Dictionary<AbsolutePath, DirectoryHandle>();
+        Walk(root, root, string.Empty, RelativePath.Empty, entries, visited, fileParents);
         return entries;
     }
 
@@ -91,7 +92,14 @@ public sealed class BackingScanner : IBackingScanner
     }
 
     // Lists `relativeInHandle` below `handle`; `root` is the handle the paths in the result are relative to.
-    private static void Walk(DirectoryHandle root, DirectoryHandle handle, string relativeInHandle, RelativePath relative, List<BackingEntry> entries, HashSet<(ulong, ulong)> visited)
+    private static void Walk(
+        DirectoryHandle root,
+        DirectoryHandle handle,
+        string relativeInHandle,
+        RelativePath relative,
+        List<BackingEntry> entries,
+        HashSet<(ulong, ulong)> visited,
+        Dictionary<AbsolutePath, DirectoryHandle> fileParents)
     {
         foreach (var (name, _, isSymlink) in LibcDirectory.Enumerate(handle.Handle, relativeInHandle))
         {
@@ -111,28 +119,39 @@ public sealed class BackingScanner : IBackingScanner
                     // Resolved here, while the path still leads where it did when the folder was chosen.
                     var target = handle.OpenFollowing(inHandle);
                     root.Attach(childRelative, target);
-                    Walk(root, target, string.Empty, childRelative, entries, visited);
+                    Walk(root, target, string.Empty, childRelative, entries, visited, fileParents);
                 }
                 else
                 {
-                    Walk(root, handle, inHandle, childRelative, entries, visited);
+                    Walk(root, handle, inHandle, childRelative, entries, visited, fileParents);
                 }
             }
             else if (buffer.IsRegularFile)
             {
                 entries.Add(ToEntry(childRelative, buffer));
-                if (isSymlink) AttachFileLink(root, handle, inHandle, childRelative);
+                if (isSymlink) AttachFileLink(root, handle, inHandle, childRelative, fileParents);
             }
         }
     }
 
-    private static void AttachFileLink(DirectoryHandle root, DirectoryHandle handle, string inHandle, RelativePath childRelative)
+    private static void AttachFileLink(
+        DirectoryHandle root,
+        DirectoryHandle handle,
+        string inHandle,
+        RelativePath childRelative,
+        Dictionary<AbsolutePath, DirectoryHandle> fileParents)
     {
         var errno = LibcDirectory.TryRealPath(handle.Root.Combine(RelativePath.FromUnsanitizedInput(inHandle)).ToString(), out var resolved);
         if (errno != 0) throw new IOException($"Resolving the symlink `{inHandle}` below `{handle.Root}` failed with errno {errno}.");
 
         var target = FileSystem.Shared.FromUnsanitizedFullPath(resolved);
-        root.AttachFile(childRelative, DirectoryHandle.Open(target.Parent), target.FileName);
+        var parentPath = target.Parent;
+        if (!fileParents.TryGetValue(parentPath, out var parentHandle))
+        {
+            parentHandle = DirectoryHandle.Open(parentPath);
+            fileParents[parentPath] = parentHandle;
+        }
+        root.AttachFile(childRelative, parentHandle, target.FileName);
     }
 
     private static BackingEntry ToEntry(RelativePath path, LibcStat.Buffer buffer) =>

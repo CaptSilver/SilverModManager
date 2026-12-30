@@ -67,12 +67,56 @@ public enum VfsOpenFlags
 /// </summary>
 public sealed class VfsOpenFile
 {
+    private SafeFileHandle? _handle;
+    private AbsolutePath _realPath;
+    private List<SafeFileHandle>? _retiredHandles;
+
     public required ulong Ino { get; init; }
-    public required SafeFileHandle Handle { get; init; }
-    public required AbsolutePath RealPath { get; init; }
+
+    public required SafeFileHandle Handle
+    {
+        get => Volatile.Read(ref _handle) ?? throw new InvalidOperationException("VfsOpenFile.Handle was not initialized.");
+        init => _handle = value;
+    }
+
+    public required AbsolutePath RealPath
+    {
+        get => _realPath;
+        init => _realPath = value;
+    }
+
     public bool Writable { get; init; }
     public bool KeepCache { get; init; }
     public bool DirectIo { get; init; }
+
+    internal VfsFile? Node { get; init; }
+    internal bool FromStaging { get; set; }
+    internal bool Released { get; private set; }
+
+    // Callers hold VfsTree._gate. Keeps the previous descriptor alive until Release so an in-flight
+    // splice from an earlier Read reply never touches a disposed handle.
+    internal void SwitchHandle(SafeFileHandle replacement, AbsolutePath realPath)
+    {
+        _retiredHandles ??= [];
+        if (_handle is { } previous) _retiredHandles.Add(previous);
+        Volatile.Write(ref _handle, replacement);
+        _realPath = realPath;
+        FromStaging = true;
+    }
+
+    // Callers hold VfsTree._gate.
+    internal List<SafeFileHandle> TakeHandlesForRelease()
+    {
+        Released = true;
+        var handles = new List<SafeFileHandle>(1 + (_retiredHandles?.Count ?? 0));
+        if (_handle is { } current) handles.Add(current);
+        if (_retiredHandles is not null)
+        {
+            handles.AddRange(_retiredHandles);
+            _retiredHandles.Clear();
+        }
+        return handles;
+    }
 }
 
 public readonly record struct VfsReadReply(SafeFileHandle Handle, ulong Offset, int Length)

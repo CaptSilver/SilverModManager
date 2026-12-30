@@ -23,6 +23,7 @@ public sealed class DirectoryHandle : IDisposable
 
     private readonly Dictionary<string, DirectoryHandle> _directories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (DirectoryHandle Parent, string Leaf)> _files = new(StringComparer.Ordinal);
+    private readonly Dictionary<DirectoryHandle, int> _ownedRefs = new(ReferenceEqualityComparer.Instance);
     private readonly object _gate = new();
     private readonly bool _ownsHandle;
 
@@ -61,13 +62,62 @@ public sealed class DirectoryHandle : IDisposable
     /// <summary>Serves everything below <paramref name="symlinkedDirectory"/> from <paramref name="target"/>. Takes ownership of it.</summary>
     public void Attach(RelativePath symlinkedDirectory, DirectoryHandle target)
     {
-        lock (_gate) _directories[symlinkedDirectory.ToString()] = target;
+        DirectoryHandle? replaced = null;
+        lock (_gate)
+        {
+            var key = symlinkedDirectory.ToString();
+            if (_directories.TryGetValue(key, out var previous))
+            {
+                if (ReferenceEquals(previous, target)) return;
+                replaced = ReleaseOwnedRef(previous);
+            }
+            _directories[key] = target;
+            AddOwnedRef(target);
+        }
+        replaced?.Dispose();
     }
 
     /// <summary>Serves the file at <paramref name="symlinkedFile"/> from <paramref name="leaf"/> in <paramref name="parent"/>. Takes ownership of it.</summary>
     public void AttachFile(RelativePath symlinkedFile, DirectoryHandle parent, string leaf)
     {
-        lock (_gate) _files[symlinkedFile.ToString()] = (parent, leaf);
+        DirectoryHandle? replaced = null;
+        lock (_gate)
+        {
+            var key = symlinkedFile.ToString();
+            if (_files.TryGetValue(key, out var previous))
+            {
+                if (ReferenceEquals(previous.Parent, parent))
+                {
+                    _files[key] = (parent, leaf);
+                    return;
+                }
+                replaced = ReleaseOwnedRef(previous.Parent);
+            }
+            _files[key] = (parent, leaf);
+            AddOwnedRef(parent);
+        }
+        replaced?.Dispose();
+    }
+
+    // Callers hold _gate. Reference-counted so a parent shared by many symlinked files is disposed
+    // once when the last entry referencing it is replaced or when this handle is disposed.
+    private void AddOwnedRef(DirectoryHandle child)
+    {
+        if (ReferenceEquals(child, this)) return;
+        _ownedRefs[child] = _ownedRefs.TryGetValue(child, out var count) ? count + 1 : 1;
+    }
+
+    // Callers hold _gate.
+    private DirectoryHandle? ReleaseOwnedRef(DirectoryHandle child)
+    {
+        if (!_ownedRefs.TryGetValue(child, out var count)) return null;
+        if (count > 1)
+        {
+            _ownedRefs[child] = count - 1;
+            return null;
+        }
+        _ownedRefs.Remove(child);
+        return child;
     }
 
     /// <summary>Opens a regular file below the directory. Throws <see cref="FileNotFoundException"/>, <see cref="UnauthorizedAccessException"/> or <see cref="IOException"/>.</summary>
@@ -104,21 +154,29 @@ public sealed class DirectoryHandle : IDisposable
         var text = path.ToString();
         var baseHandle = this;
         var remainder = text;
+        (DirectoryHandle Parent, string Leaf)? fileAlias = null;
 
         lock (_gate)
         {
-            if (_files.TryGetValue(text, out var alias)) return action(alias.Parent.Handle, alias.Leaf);
-
-            var bestLength = -1;
-            foreach (var (prefix, target) in _directories)
+            if (_files.TryGetValue(text, out var alias))
             {
-                if (prefix.Length <= bestLength || prefix.Length >= text.Length) continue;
-                if (text[prefix.Length] != '/' || !text.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                bestLength = prefix.Length;
-                baseHandle = target;
-                remainder = text[(prefix.Length + 1)..];
+                fileAlias = alias;
+            }
+            else
+            {
+                var bestLength = -1;
+                foreach (var (prefix, target) in _directories)
+                {
+                    if (prefix.Length <= bestLength || prefix.Length >= text.Length) continue;
+                    if (text[prefix.Length] != '/' || !text.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    bestLength = prefix.Length;
+                    baseHandle = target;
+                    remainder = text[(prefix.Length + 1)..];
+                }
             }
         }
+
+        if (fileAlias is { } found) return action(found.Parent.Handle, found.Leaf);
 
         // The attached targets live as long as this handle, so using them outside the lock is safe.
         var segments = remainder.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -153,14 +211,16 @@ public sealed class DirectoryHandle : IDisposable
 
     public void Dispose()
     {
+        DirectoryHandle[] children;
         lock (_gate)
         {
-            foreach (var target in _directories.Values) target.Dispose();
-            foreach (var (parent, _) in _files.Values) parent.Dispose();
+            children = _ownedRefs.Keys.ToArray();
+            _ownedRefs.Clear();
             _directories.Clear();
             _files.Clear();
         }
 
+        foreach (var child in children) child.Dispose();
         if (_ownsHandle) Handle.Dispose();
     }
 }

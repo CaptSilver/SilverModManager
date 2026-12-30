@@ -43,7 +43,7 @@ public class VfsSessionFactoryTests(IServiceProvider serviceProvider) : IDisposa
             StagingLocation = new ConfigurablePath(KnownPath.TempDirectory, Name),
             PromotionSizeCapBytes = 1 * MiB,
         });
-        var promoters = new StagingPromoterFactory(sink, new SizeHasher(), settings, NullLoggerFactory.Instance, NexusMods.Paths.FileSystem.Shared);
+        var promoters = new StagingPromoterFactory(sink, settings, NullLoggerFactory.Instance, NexusMods.Paths.FileSystem.Shared);
         return new VfsSessionFactory(promoters, settings, NexusMods.Paths.FileSystem.Shared);
     }
 
@@ -119,12 +119,6 @@ public class VfsSessionFactoryTests(IServiceProvider serviceProvider) : IDisposa
         new ServiceCollection().AddVfsCore().Should().ContainSingle(d => d.ServiceType == typeof(VfsSessionFactory));
 
         serviceProvider.GetRequiredService<VfsSessionFactory>().Should().BeSameAs(serviceProvider.GetRequiredService<VfsSessionFactory>());
-    }
-
-    private sealed class SizeHasher : IFileHasher
-    {
-        public ValueTask<FileIdentity> Hash(GameInstallMetadataId installation, AbsolutePath file, CancellationToken token = default)
-            => ValueTask.FromResult(FileIdentity.XxHash3(NexusMods.Hashing.xxHash3.Hash.From((ulong)new FileInfo(file.ToString()).Length)));
     }
 
     private sealed class RecordingSink : IPromotionSink
