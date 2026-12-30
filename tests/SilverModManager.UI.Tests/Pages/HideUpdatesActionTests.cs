@@ -116,18 +116,12 @@ public class HideUpdatesActionTests(IServiceProvider provider) : AUiTest(provide
         source.HideState.OnNext(new HideUpdatesState(IsHidden: false, ItemCount: 2, IsEnabled: true, IsVisible: true));
         var row = new CompositeItemModel<EntityId>(item.Id);
         var before = SilverModManager.App.UI.Resources.Language.Culture;
-        SilverModManager.App.UI.Resources.Language.Culture = System.Globalization.CultureInfo.GetCultureInfo("pl");
-        try
-        {
-            LibraryDataProviderHelper.AddHideUpdatesActionComponent(row, source, [item]);
-            var action = row.Get<LibraryComponents.HideUpdatesAction>(LibraryColumns.Actions.HideUpdatesComponentKey);
 
-            await EventuallyOnUi(() => action.ButtonText.Value.Should().Be("Ukryj aktualizacje (2)"));
-        }
-        finally
-        {
-            SilverModManager.App.UI.Resources.Language.Culture = before;
-        }
+        LibraryDataProviderHelper.AddHideUpdatesActionComponent(row, source, [item], System.Globalization.CultureInfo.GetCultureInfo("pl"));
+        var action = row.Get<LibraryComponents.HideUpdatesAction>(LibraryColumns.Actions.HideUpdatesComponentKey);
+
+        await EventuallyOnUi(() => action.ButtonText.Value.Should().Be("Ukryj aktualizacje (2)"));
+        SilverModManager.App.UI.Resources.Language.Culture.Should().Be(before, "formatting in another language must not mutate process-wide Language.Culture");
     }
 
     [Fact]

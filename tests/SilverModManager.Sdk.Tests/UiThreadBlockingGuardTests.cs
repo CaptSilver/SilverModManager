@@ -124,7 +124,6 @@ public class UiThreadBlockingGuardTests
 
         RepoScanGuard.AssertMatchesAllowlist(found,
         [
-            ("src/SilverModManager.App.UI/Overlays/OverlayController.cs", "Dispatcher.UIThread.Invoke(() =>", "raises one property-changed notification, no IO inside the call"),
             ("src/SilverModManager.App.UI/Pages/MyGames/MyGamesViewModel.cs", "Dispatcher.UIThread.Invoke(() =>", "navigates after the loadout lookup has already run on the pool"),
             ("src/SilverModManager.App.UI/Pages/MyLoadouts/GameLoadoutsSectionEntry/GameLoadoutsSectionEntryViewModel.cs", "Dispatcher.UIThread.Invoke(() =>", "navigates with a loadout id that is already loaded, no IO inside the call"),
         ], "Dispatcher.UIThread.Invoke blocks the caller until the UI thread is free; use Post or InvokeAsync");

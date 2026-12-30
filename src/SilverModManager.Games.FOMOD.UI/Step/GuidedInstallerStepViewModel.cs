@@ -107,39 +107,29 @@ public partial class GuidedInstallerStepViewModel : AViewModel<IGuidedInstallerS
 
         this.WhenActivated(disposables =>
         {
+            var generation = 0;
+
             this.WhenAnyValue(vm => vm.HighlightedOptionViewModel)
                 .Select(static x => x?.Option.Image)
+                .Select(optionImage => (Image: optionImage, Generation: Interlocked.Increment(ref generation)))
                 .Do(_ => CleanupImage())
-                .WhereNotNull()
-                .OffUi()
-                .SelectMany(async optionImage =>
-                {
-                    try
-                    {
-                        var resource = await optionImage.Match(
-                            f0: uri => remoteImagePipeline.LoadResourceAsync(uri, CancellationToken.None),
-                            f1: imageHash => fileImagePipeline.LoadResourceAsync(imageHash.Identity, CancellationToken.None)
-                        );
-
-                        var didLoad = resource.Data.Size.Width <= 0 || resource.Data.Size.Height <= 0;
-                        if (!didLoad) return resource;
-
-                        logger.LogWarning("Image didn't load properly");
-                        return null;
-
-                    }
-                    catch (Exception e)
-                    {
-                        logger.LogWarning(e, "Failed to load image");
-                        return null;
-                    }
-                })
-                .WhereNotNull()
-                .Select(static resource => resource.Data)
+                .Select(request => request.Image is null
+                    ? Observable.Empty<(Bitmap Image, int Generation)>()
+                    : Observable.FromAsync(ct => LoadOptionImageAsync(request.Image, remoteImagePipeline, fileImagePipeline, logger, ct))
+                        .SubscribeOn(RxApp.TaskpoolScheduler)
+                        .WhereNotNull()
+                        .Select(bitmap => (Image: bitmap, request.Generation)))
+                .Switch()
                 .OnUI()
-                .Subscribe(image =>
+                .Subscribe(result =>
                 {
-                    HighlightedOptionImage = image;
+                    if (result.Generation != Volatile.Read(ref generation))
+                    {
+                        result.Image.Dispose();
+                        return;
+                    }
+
+                    HighlightedOptionImage = result.Image;
                 }).DisposeWith(disposables);
 
             // create new groups when the step changes
@@ -224,8 +214,50 @@ public partial class GuidedInstallerStepViewModel : AViewModel<IGuidedInstallerS
                 .BindToVM(this, vm => vm.FooterStepperViewModel.Progress)
                 .DisposeWith(disposables);
 
-            Disposable.Create(CleanupImage).DisposeWith(disposables);
+            Disposable.Create(() =>
+            {
+                Interlocked.Increment(ref generation);
+                CleanupImage();
+            }).DisposeWith(disposables);
         });
+    }
+
+    private static async Task<Bitmap?> LoadOptionImageAsync(
+        OptionImage optionImage,
+        IResourceLoader<Uri, Bitmap> remoteImagePipeline,
+        IResourceLoader<FileIdentity, Bitmap> fileImagePipeline,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var resource = await optionImage.Match(
+                f0: uri => remoteImagePipeline.LoadResourceAsync(uri, cancellationToken),
+                f1: imageHash => fileImagePipeline.LoadResourceAsync(imageHash.Identity, cancellationToken)
+            );
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                resource.Data.Dispose();
+                return null;
+            }
+
+            var isEmpty = resource.Data.Size.Width <= 0 || resource.Data.Size.Height <= 0;
+            if (!isEmpty) return resource.Data;
+
+            logger.LogWarning("Image didn't load properly");
+            resource.Data.Dispose();
+            return null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Failed to load image");
+            return null;
+        }
     }
 
     private void CleanupImage()

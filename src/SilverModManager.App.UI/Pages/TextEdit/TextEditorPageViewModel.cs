@@ -53,7 +53,8 @@ public partial class TextEditorPageViewModel : APageViewModel<ITextEditorPageVie
         IWindowManager windowManager,
         IFileStore fileStore,
         IConnection connection,
-        ISettingsManager settingsManager) : base(windowManager)
+        ISettingsManager settingsManager,
+        IErrorPresenter errorPresenter) : base(windowManager)
     {
         TabIcon = IconValues.FileEdit;
         TabTitle = "Text Editor";
@@ -115,6 +116,24 @@ public partial class TextEditorPageViewModel : APageViewModel<ITextEditorPageVie
 
         this.WhenActivated(disposables =>
         {
+            SaveCommand.ThrownExceptions
+                .Subscribe(ex =>
+                {
+                    var fileName = Context?.FilePath.FileName.ToString();
+                    var activity = string.IsNullOrEmpty(fileName) ? "saving the file" : $"saving {fileName}";
+                    _ = errorPresenter.Report(ex, activity);
+                })
+                .DisposeWith(disposables);
+
+            _loadFileCommand.ThrownExceptions
+                .Subscribe(ex =>
+                {
+                    var fileName = Context?.FilePath.FileName.ToString();
+                    var activity = string.IsNullOrEmpty(fileName) ? "loading the file" : $"loading {fileName}";
+                    _ = errorPresenter.Report(ex, activity);
+                })
+                .DisposeWith(disposables);
+
             this.WhenAnyValue(vm => vm.Context)
                 .WhereNotNull()
                 .Select(context =>

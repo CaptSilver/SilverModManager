@@ -669,9 +669,13 @@ public static class LibraryComponents
         /// The wording for a hidden or shown state. The source of the row supplies it, because what the action does
         /// differs by source; null uses hide and show.
         /// </param>
-        public HideUpdatesAction(Observable<bool> isHiddenObservable, Observable<int> itemCount, Observable<bool> isEnabled, Observable<bool> isVisible, Func<bool, HideUpdatesLabelKind>? label = null)
+        /// <param name="culture">
+        /// Optional culture for formatting the menu label; null uses the current UI language.
+        /// </param>
+        public HideUpdatesAction(Observable<bool> isHiddenObservable, Observable<int> itemCount, Observable<bool> isEnabled, Observable<bool> isVisible, Func<bool, HideUpdatesLabelKind>? label = null, CultureInfo? culture = null)
         {
             _label = label;
+            _culture = culture;
             IsHidden = isHiddenObservable.ToBindableReactiveProperty();
             IsEnabled = isEnabled.ToBindableReactiveProperty();
             IsVisible = isVisible.ToBindableReactiveProperty();
@@ -704,9 +708,10 @@ public static class LibraryComponents
         }
 
         private readonly Func<bool, HideUpdatesLabelKind>? _label;
+        private readonly CultureInfo? _culture;
 
         private string FormatShowUpdates(bool isHidden, int itemCount)
-            => FormatLabel(_label?.Invoke(isHidden) ?? (isHidden ? HideUpdatesLabelKind.Show : HideUpdatesLabelKind.Hide), itemCount);
+            => FormatLabel(_label?.Invoke(isHidden) ?? (isHidden ? HideUpdatesLabelKind.Show : HideUpdatesLabelKind.Hide), itemCount, _culture);
 
         /// <summary>The menu text for a wording and an item count, in <paramref name="culture"/> or the UI language.</summary>
         internal static string FormatLabel(HideUpdatesLabelKind kind, int itemCount, CultureInfo? culture = null)

@@ -260,7 +260,8 @@ public static class LibraryDataProviderHelper
     public static void AddHideUpdatesActionComponent(
         CompositeItemModel<EntityId> itemModel,
         IModSource source,
-        IObservable<IReadOnlyList<LibraryItem.ReadOnly>> items)
+        IObservable<IReadOnlyList<LibraryItem.ReadOnly>> items,
+        System.Globalization.CultureInfo? culture = null)
     {
         // One subscription to the source feeds all four properties. The source emits from whichever thread changed
         // the database or the filter, and the properties belong to the UI thread.
@@ -277,12 +278,14 @@ public static class LibraryDataProviderHelper
             state.Select(static x => x.ItemCount),
             state.Select(static x => x.IsEnabled),
             state.Select(static x => x.IsVisible),
-            source.HideUpdatesLabel));
+            source.HideUpdatesLabel,
+            culture));
     }
 
     public static void AddHideUpdatesActionComponent(
         CompositeItemModel<EntityId> itemModel,
         IModSource source,
-        IReadOnlyList<LibraryItem.ReadOnly> items)
-        => AddHideUpdatesActionComponent(itemModel, source, System.Reactive.Linq.Observable.Return(items));
+        IReadOnlyList<LibraryItem.ReadOnly> items,
+        System.Globalization.CultureInfo? culture = null)
+        => AddHideUpdatesActionComponent(itemModel, source, System.Reactive.Linq.Observable.Return(items), culture);
 }

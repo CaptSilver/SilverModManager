@@ -1,6 +1,4 @@
-﻿using System.ComponentModel;
-using System.Runtime.CompilerServices;
-using Avalonia.Threading;
+﻿using Avalonia.Threading;
 using ReactiveUI;
 
 namespace SilverModManager.App.UI.Overlays;
@@ -9,18 +7,48 @@ namespace SilverModManager.App.UI.Overlays;
 public class OverlayController : ReactiveObject, IOverlayController
 {
     private readonly object _lockObject = new();
-    public IOverlayViewModel? CurrentOverlay { get; set; }
-    
-    private Queue<IOverlayViewModel> _queue = new();
+    private readonly Action<Action> _dispatchToUi;
+    private readonly Queue<IOverlayViewModel> _queue = new();
+    private IOverlayViewModel? _currentOverlay;
+
+    public IOverlayViewModel? CurrentOverlay
+    {
+        get
+        {
+            lock (_lockObject) return _currentOverlay;
+        }
+        set
+        {
+            lock (_lockObject) _currentOverlay = value;
+        }
+    }
+
+    public OverlayController() : this(static action =>
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            action();
+        else
+            Dispatcher.UIThread.Post(action);
+    })
+    {
+    }
+
+    internal OverlayController(Action<Action> dispatchToUi)
+    {
+        _dispatchToUi = dispatchToUi;
+    }
+
     public void Enqueue(IOverlayViewModel overlayViewModel)
     {
+        bool changed;
         lock (_lockObject)
         {
             overlayViewModel.Controller = this;
             _queue.Enqueue(overlayViewModel);
-            
-            ProcessNext();
+            changed = ProcessNextLocked();
         }
+
+        if (changed) NotifyCurrentOverlayChanged();
     }
 
     public async Task<TResult?> EnqueueAndWait<TResult>(IOverlayViewModel<TResult> overlayViewModel)
@@ -30,42 +58,33 @@ public class OverlayController : ReactiveObject, IOverlayController
         return overlayViewModel.Result;
     }
 
-    private void ProcessNext()
+    private bool ProcessNextLocked()
     {
-        if (CurrentOverlay != null)
-        {
-            return;
-        }
-        if (_queue.Count == 0)
-        {
-            return;
-        }
-        
-        CurrentOverlay = _queue.Dequeue();
-        CurrentOverlay.Status = Status.Visible;
-        NotifyCurrentOverlayChanged();
+        if (_currentOverlay != null || _queue.Count == 0)
+            return false;
+
+        _currentOverlay = _queue.Dequeue();
+        _currentOverlay.Status = Status.Visible;
+        return true;
     }
 
     private void NotifyCurrentOverlayChanged()
     {
-        Dispatcher.UIThread.Invoke(() =>
-            {
-                this.RaisePropertyChanged(nameof(CurrentOverlay));
-            }
-        );
+        _dispatchToUi(() => this.RaisePropertyChanged(nameof(CurrentOverlay)));
     }
 
     public void Remove(IOverlayViewModel model)
     {
+        var changed = false;
         lock (_lockObject)
         {
-            if (CurrentOverlay == model)
+            if (_currentOverlay == model)
             {
-                var oldOverlay = CurrentOverlay;
+                var oldOverlay = _currentOverlay;
                 oldOverlay.Status = Status.Closed;
-                CurrentOverlay = null;
-                NotifyCurrentOverlayChanged();
-                ProcessNext();
+                _currentOverlay = null;
+                changed = true;
+                ProcessNextLocked();
             }
             else
             {
@@ -79,5 +98,7 @@ public class OverlayController : ReactiveObject, IOverlayController
                 }
             }
         }
+
+        if (changed) NotifyCurrentOverlayChanged();
     }
 }

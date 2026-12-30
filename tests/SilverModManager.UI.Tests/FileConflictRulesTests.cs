@@ -139,6 +139,23 @@ public class FileConflictRulesTests(IServiceProvider provider) : AUiTest(provide
     }
 
     [Fact]
+    public async Task AddingARuleAgainstAModRemovedFromTheLoadout_SetsErrorAndReloadsCandidatesAndRows()
+    {
+        var mods = await Seed("Rules Removed Mod");
+        var rules = Open(mods, mods.A);
+        rules.Candidates.Select(c => c.Name).Should().BeEquivalentTo("Mod B", "Mod C");
+
+        await Loadouts.RemoveItems([mods.B]);
+
+        var act = () => rules.AddRule(mods.B, GroupRuleKind.After);
+
+        await act.Should().NotThrowAsync();
+        rules.Error.Should().NotBeNullOrWhiteSpace().And.ContainEquivalentOf("no longer in this loadout");
+        rules.Candidates.Select(c => c.Name).Should().BeEquivalentTo("Mod C");
+        rules.Rows.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task DeletingARuleRemovesItAndRefreshesTheList()
     {
         var mods = await Seed("Rules Delete");

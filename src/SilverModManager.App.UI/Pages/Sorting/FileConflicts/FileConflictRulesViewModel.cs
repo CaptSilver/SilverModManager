@@ -88,16 +88,26 @@ public partial class FileConflictRulesViewModel : AViewModel<IFileConflictRulesV
     /// <summary>Adds a rule saying this mod wins over (<see cref="GroupRuleKind.After"/>) or loses to the other mod.</summary>
     public async Task AddRule(LoadoutItemGroupId other, GroupRuleKind kind)
     {
-        var result = await _loadouts.AddGroupRule(_loadoutId, _group, other, kind);
-        if (result.IsCycle)
+        try
         {
-            var db = _connection.Db;
-            Error = string.Format(Language.FileConflicts_Rules_Loop, NameOf(db, result.Cycle.First), NameOf(db, result.Cycle.Second));
-            return;
-        }
+            var result = await _loadouts.AddGroupRule(_loadoutId, _group, other, kind);
+            if (result.IsCycle)
+            {
+                var db = _connection.Db;
+                Error = string.Format(Language.FileConflicts_Rules_Loop, NameOf(db, result.Cycle.First), NameOf(db, result.Cycle.Second));
+                return;
+            }
 
-        Error = null;
-        Rows = LoadRows();
+            Error = null;
+            Rows = LoadRows();
+        }
+        catch (ArgumentException)
+        {
+            Error = "That mod is no longer in this loadout.";
+            SelectedCandidate = null;
+            Candidates = LoadCandidates();
+            Rows = LoadRows();
+        }
     }
 
     public async Task RemoveRule(LoadoutGroupRuleId ruleId)

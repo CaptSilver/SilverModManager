@@ -14,6 +14,7 @@ using SilverModManager.App.UI.Resources;
 using SilverModManager.App.UI.Windows;
 using SilverModManager.App.UI.WorkspaceSystem;
 using SilverModManager.MnemonicDB.Abstractions;
+using SilverModManager.Sdk.Errors;
 using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.UI.Sdk;
@@ -51,6 +52,7 @@ public class GameLoadoutsSectionEntryViewModel : AViewModel<IGameLoadoutsSection
         _windowManager = windowManager;
 
         var loadoutManager = serviceProvider.GetRequiredService<ILoadoutManager>();
+        var errorPresenter = serviceProvider.GetRequiredService<IErrorPresenter>();
         HeadingText = string.Format(Language.MyLoadoutsGameSectionHeading, _gameInstallation.Game.DisplayName);
 
         var gameRegistry = serviceProvider.GetRequiredService<IGameRegistry>();
@@ -72,7 +74,15 @@ public class GameLoadoutsSectionEntryViewModel : AViewModel<IGameLoadoutsSection
         {
             AddLoadoutCommand = ReactiveCommand.CreateFromTask(async () =>
             {
-                await loadoutManager.CreateLoadout(_gameInstallation);
+                try
+                {
+                    await loadoutManager.CreateLoadout(_gameInstallation);
+                }
+                catch (UserFacingException e)
+                {
+                    if (e is not BackupOverflowException { Declined: true })
+                        await errorPresenter.Report(e, "creating a loadout");
+                }
             }),
         };
 
