@@ -1,5 +1,8 @@
+using System.IO.Compression;
 using System.Text;
 using K4os.Compression.LZ4;
+using SilverModManager.Games.Larian.Engine.Utils.PakParsing;
+using ZstdSharp;
 
 namespace SilverModManager.Games.Larian.Tests.BaldursGate3;
 
@@ -77,6 +80,159 @@ public static class SyntheticPak
         var buffer = new byte[LZ4Codec.MaximumOutputSize(data.Length)];
         var length = LZ4Codec.Encode(data, 0, data.Length, buffer, 0, buffer.Length);
         return buffer.AsSpan(0, length).ToArray();
+    }
+
+    private static byte[] Zstd(byte[] data)
+    {
+        using var ms = new MemoryStream();
+        using (var z = new CompressionStream(ms, leaveOpen: true))
+            z.Write(data);
+        return ms.ToArray();
+    }
+
+    private static byte[] Compress(byte[] data, LspkPackageFormat.CompressionFlags compression) => compression switch
+    {
+        LspkPackageFormat.CompressionFlags.MethodNone => data,
+        LspkPackageFormat.CompressionFlags.MethodZlib => Zlib(data),
+        LspkPackageFormat.CompressionFlags.MethodLZ4 => Lz4(data),
+        LspkPackageFormat.CompressionFlags.MethodZstd => Zstd(data),
+        _ => throw new ArgumentOutOfRangeException(nameof(compression), compression, null),
+    };
+
+    /// <summary>Builds a modern (v15, v16, v18) pak whose entries are compressed with <paramref name="compression"/>.</summary>
+    public static byte[] BuildCompressed(int version, LspkPackageFormat.CompressionFlags compression, params (string Name, string Content)[] entries)
+    {
+        if (version is not (15 or 16 or 18))
+            throw new ArgumentOutOfRangeException(nameof(version), $"Compressed modern builder requires v15, v16, or v18, got v{version}");
+
+        var headerSize = version == 15 ? HeaderSize - 2 : HeaderSize;
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+        writer.Write(new byte[headerSize]);
+
+        var table = new MemoryStream();
+        using var tableWriter = new BinaryWriter(table);
+        foreach (var (name, content) in entries)
+        {
+            var uncompressed = Encoding.UTF8.GetBytes(content);
+            var stored = Compress(uncompressed, compression);
+            var offset = ms.Position;
+            writer.Write(stored);
+
+            tableWriter.Write(NameBytes(name));
+            if (version == 18)
+            {
+                tableWriter.Write((uint)(offset & 0xFFFFFFFF));
+                tableWriter.Write((ushort)(offset >> 32));
+                tableWriter.Write((byte)0);
+                tableWriter.Write((byte)compression);
+                tableWriter.Write((uint)stored.Length);
+                tableWriter.Write((uint)uncompressed.Length);
+            }
+            else
+            {
+                tableWriter.Write((ulong)offset);
+                tableWriter.Write((ulong)stored.Length);
+                tableWriter.Write((ulong)uncompressed.Length);
+                tableWriter.Write(0u);
+                tableWriter.Write((uint)compression);
+                tableWriter.Write(0u);
+                tableWriter.Write(0u);
+            }
+        }
+
+        var compressedTable = Lz4(table.ToArray());
+        var tableOffset = ms.Position;
+        writer.Write(entries.Length);
+        writer.Write(compressedTable.Length);
+        writer.Write(compressedTable);
+        var tableSize = ms.Position - tableOffset;
+
+        ms.Position = 0;
+        writer.Write(Encoding.ASCII.GetBytes("LSPK"));
+        writer.Write((uint)version);
+        writer.Write((ulong)tableOffset);
+        writer.Write((uint)tableSize);
+        writer.Write((byte)0);
+        writer.Write((byte)0);
+        writer.Write(new byte[16]);
+        if (version != 15) writer.Write((ushort)1);
+        return ms.ToArray();
+    }
+
+    /// <summary>Builds a modern (v16 or v18) pak with a single entry carrying explicit SizeOnDisk and UncompressedSize fields.</summary>
+    public static byte[] BuildWithEntrySizes(
+        int version,
+        string entryName,
+        string content,
+        ulong sizeOnDisk,
+        ulong uncompressedSize,
+        LspkPackageFormat.CompressionFlags compression = LspkPackageFormat.CompressionFlags.MethodNone)
+    {
+        if (version is not (16 or 18))
+            throw new ArgumentOutOfRangeException(nameof(version), $"Custom entry size builder requires v16 or v18, got v{version}");
+
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+        writer.Write(new byte[HeaderSize]);
+
+        var uncompressed = Encoding.UTF8.GetBytes(content);
+        var stored = Compress(uncompressed, compression);
+        var offset = ms.Position;
+        writer.Write(stored);
+
+        var table = new MemoryStream();
+        using var tableWriter = new BinaryWriter(table);
+        tableWriter.Write(NameBytes(entryName));
+        if (version == 18)
+        {
+            tableWriter.Write((uint)(offset & 0xFFFFFFFF));
+            tableWriter.Write((ushort)(offset >> 32));
+            tableWriter.Write((byte)0);
+            tableWriter.Write((byte)compression);
+            tableWriter.Write((uint)sizeOnDisk);
+            tableWriter.Write((uint)uncompressedSize);
+        }
+        else
+        {
+            tableWriter.Write((ulong)offset);
+            tableWriter.Write(sizeOnDisk);
+            tableWriter.Write(uncompressedSize);
+            tableWriter.Write(0u);
+            tableWriter.Write((uint)compression);
+            tableWriter.Write(0u);
+            tableWriter.Write(0u);
+        }
+
+        var compressedTable = Lz4(table.ToArray());
+        var tableOffset = ms.Position;
+        writer.Write(1);
+        writer.Write(compressedTable.Length);
+        writer.Write(compressedTable);
+        var tableSize = ms.Position - tableOffset;
+
+        ms.Position = 0;
+        writer.Write(Encoding.ASCII.GetBytes("LSPK"));
+        writer.Write((uint)version);
+        writer.Write((ulong)tableOffset);
+        writer.Write((uint)tableSize);
+        writer.Write((byte)0);
+        writer.Write((byte)0);
+        writer.Write(new byte[16]);
+        writer.Write((ushort)1);
+        return ms.ToArray();
+    }
+
+    /// <summary>Returns a copy of a modern (v15, v16, v18) pak with its file-table header fields patched.</summary>
+    public static byte[] WithFileTableHeader(byte[] pak, int? numOfFiles = null, int? compressedSize = null)
+    {
+        var copy = (byte[])pak.Clone();
+        var tableOffset = (int)BitConverter.ToUInt64(copy, 8);
+        if (numOfFiles.HasValue)
+            BitConverter.GetBytes(numOfFiles.Value).CopyTo(copy, tableOffset);
+        if (compressedSize.HasValue)
+            BitConverter.GetBytes(compressedSize.Value).CopyTo(copy, tableOffset + 4);
+        return copy;
     }
 
     /// <summary>v7 and v9: no signature, first Int32 is the version, an uncompressed table right after the header, zlib bodies.</summary>

@@ -1,4 +1,5 @@
 using System.Reactive;
+using System.Xml;
 using SilverModManager.Sdk.Hashes;
 using Microsoft.Extensions.DependencyInjection;
 using SilverModManager.Abstractions.Loadouts;
@@ -44,7 +45,7 @@ public static class Pipelines
                         var metaFileData = PakFileParser.ParsePakMeta(resource.Data, keepGameModuleDependencies: true);
                         return ValueTask.FromResult(resource.WithData(Outcome.FromResult(metaFileData)));
                     }
-                    catch (InvalidDataException e)
+                    catch (Exception e) when (e is InvalidDataException or XmlException or IOException)
                     {
                         return ValueTask.FromResult(resource.WithData(Outcome.FromException<LspkPackageFormat.PakMetaData>(e)));
                     }

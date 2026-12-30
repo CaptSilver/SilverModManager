@@ -1,3 +1,4 @@
+using System.Text;
 using FluentAssertions;
 using SilverModManager.Sdk.Hashes;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,6 +8,7 @@ using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.App.UI.DiagnosticSystem;
 using SilverModManager.Games.Larian.BaldursGate3;
+using SilverModManager.Games.Larian.Engine;
 using SilverModManager.Games.Larian.Engine.Emitters;
 using SilverModManager.Games.TestFramework;
 using NexusMods.Hashing.xxHash3;
@@ -117,6 +119,34 @@ public class BG3DependencyDiagnosticTests(ITestOutputHelper outputHelper) : ADep
         warning.Id.Should().Be(OutdatedGameModuleId);
         Summary(warning).Should().Be("The mod Some (in Some Mod) requires at least version 5.0.0+ of the game module 'ShippedModule' but the game has v4.8.100.");
     }
+
+    public static IEnumerable<object[]> CorruptPakCases()
+    {
+        var truncatedV16 = new byte[8];
+        Encoding.ASCII.GetBytes("LSPK").CopyTo(truncatedV16, 0);
+        BitConverter.GetBytes(16u).CopyTo(truncatedV16, 4);
+        yield return ["truncated-v16.pak", truncatedV16];
+
+        var validV16 = SyntheticPak.Build(16, ("Mods/X/meta.lsx", SyntheticPak.MetaLsx("X", "X", OtherUuid, SyntheticPak.Version(1))));
+        yield return ["negative-num-files-v16.pak", SyntheticPak.WithFileTableHeader(validV16, numOfFiles: -1)];
+        yield return ["negative-compressed-size-v16.pak", SyntheticPak.WithFileTableHeader(validV16, compressedSize: -1)];
+        yield return ["malformed-xml.pak", SyntheticPak.Build(18, ("Mods/X/meta.lsx", "<save><unclosed>"))];
+    }
+
+    [Theory]
+    [MemberData(nameof(CorruptPakCases))]
+    public async Task CorruptPaksProduceOutcomeExceptionAndInvalidPakDiagnostic(string fileName, byte[] pakBytes)
+    {
+        var loadout = await CreateLoadout();
+        await AddPak(loadout, "Broken Mod", fileName, pakBytes);
+
+        var pipeline = Pipelines.GetMetadataPipeline(ServiceProvider);
+        var resource = await pipeline.LoadResourceAsync(FileIdentity.XxHash3(pakBytes.xxHash3()), CancellationToken.None);
+        resource.Data.Exception.Should().BeOfType<InvalidDataException>();
+
+        var diagnostics = await Dependencies(loadout);
+        diagnostics.Should().ContainSingle(d => d.Id == InvalidPakId);
+    }
 }
 
 /// <summary>
@@ -151,6 +181,7 @@ public abstract class ADependencyDiagnosticTests(ITestOutputHelper outputHelper)
 
     protected static readonly DiagnosticId MissingDependencyId = new("SilverModManager.Games.Larian.BaldursGate3", number: 1);
     protected static readonly DiagnosticId OutdatedDependencyId = new("SilverModManager.Games.Larian.BaldursGate3", number: 2);
+    protected static readonly DiagnosticId InvalidPakId = new("SilverModManager.Games.Larian.BaldursGate3", number: 3);
     protected static readonly DiagnosticId OutdatedGameModuleId = new("SilverModManager.Games.Larian.BaldursGate3", number: 6);
 
     protected abstract Dictionary<RelativePath, byte[]>? GameFiles { get; }

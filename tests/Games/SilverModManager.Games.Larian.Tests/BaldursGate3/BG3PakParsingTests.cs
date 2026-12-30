@@ -184,6 +184,205 @@ public class BG3PakParsingTests
         meta.ScriptExtenderConfigs.Should().BeEmpty();
         meta.ScriptExtenderConfigMetadata.HasValue.Should().BeFalse();
     }
-    
-    
+
+    [Fact]
+    public void TruncatedV16HeaderThrowsInvalidDataException()
+    {
+        var truncated = new byte[8];
+        Encoding.ASCII.GetBytes("LSPK").CopyTo(truncated, 0);
+        BitConverter.GetBytes(16u).CopyTo(truncated, 4);
+
+        var parseMeta = () => PakFileParser.ParsePakMeta(new MemoryStream(truncated));
+        var parseModules = () => PakFileParser.ParseModules(new MemoryStream(truncated));
+
+        parseMeta.Should().Throw<InvalidDataException>();
+        parseModules.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
+    public void MalformedMetaLsxXmlThrowsInvalidDataException()
+    {
+        var pak = SyntheticPak.Build(18, ("Mods/X/meta.lsx", "<save><unclosed>"));
+
+        var parseMeta = () => PakFileParser.ParsePakMeta(new MemoryStream(pak));
+        var parseModules = () => PakFileParser.ParseModules(new MemoryStream(pak));
+
+        parseMeta.Should().Throw<InvalidDataException>();
+        parseModules.Should().Throw<InvalidDataException>();
+    }
+
+    [Theory]
+    [InlineData(16, -1, null)]
+    [InlineData(16, int.MaxValue, null)]
+    [InlineData(16, null, -1)]
+    [InlineData(18, -1, null)]
+    [InlineData(18, int.MaxValue, null)]
+    [InlineData(18, null, -1)]
+    public void ModernFileTableInvalidHeaderCountsAreRefused(int version, int? numOfFiles, int? compressedSize)
+    {
+        var pak = SyntheticPak.WithFileTableHeader(
+            SyntheticPak.Build(version, ("Mods/X/meta.lsx", Meta())),
+            numOfFiles: numOfFiles,
+            compressedSize: compressedSize);
+
+        var act = () => PakFileParser.ParsePakMeta(new MemoryStream(pak));
+
+        act.Should().Throw<InvalidDataException>();
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(18)]
+    public void ModernFileTableCompressedSizePastEofIsRefused(int version)
+    {
+        var validPak = SyntheticPak.Build(version, ("Mods/X/meta.lsx", Meta()));
+        var tableOffset = (int)BitConverter.ToUInt64(validPak, 8);
+        var actualCompressedSize = BitConverter.ToInt32(validPak, tableOffset + 4);
+        var pak = SyntheticPak.WithFileTableHeader(validPak, compressedSize: actualCompressedSize + 512);
+
+        var act = () => PakFileParser.ParsePakMeta(new MemoryStream(pak));
+
+        act.Should().Throw<InvalidDataException>().WithMessage("*file table*");
+    }
+
+    [Fact]
+    public void V18EntryWithOversizedSizeOnDiskIsRefused()
+    {
+        var pakNegativeAsInt = SyntheticPak.BuildWithEntrySizes(18, "Mods/X/meta.lsx", Meta(), sizeOnDisk: 0x80000000u, uncompressedSize: 1024);
+        var pakPastEof = SyntheticPak.BuildWithEntrySizes(18, "Mods/X/meta.lsx", Meta(), sizeOnDisk: 100_000u, uncompressedSize: 1024);
+
+        var actNegative = () => PakFileParser.ParsePakMeta(new MemoryStream(pakNegativeAsInt));
+        var actPastEof = () => PakFileParser.ParsePakMeta(new MemoryStream(pakPastEof));
+
+        actNegative.Should().Throw<InvalidDataException>();
+        actPastEof.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
+    public void V18EntryWithOversizedUncompressedSizeIsRefused()
+    {
+        var meta = Meta();
+        var uncompressedBytes = Encoding.UTF8.GetBytes(meta);
+        var storedPak = SyntheticPak.BuildWithEntrySizes(
+            18, "Mods/X/meta.lsx", meta,
+            sizeOnDisk: (ulong)uncompressedBytes.Length,
+            uncompressedSize: 0xFFFFFFFFu,
+            compression: LspkPackageFormat.CompressionFlags.MethodNone);
+        var compressedPak = SyntheticPak.BuildWithEntrySizes(
+            18, "Mods/X/meta.lsx", meta,
+            sizeOnDisk: 16,
+            uncompressedSize: 0xFFFFFFFFu,
+            compression: LspkPackageFormat.CompressionFlags.MethodZlib);
+
+        var actStored = () => PakFileParser.ParsePakMeta(new MemoryStream(storedPak));
+        var actCompressed = () => PakFileParser.ParsePakMeta(new MemoryStream(compressedPak));
+
+        actStored.Should().Throw<InvalidDataException>();
+        actCompressed.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
+    public void V16EntryWithOversizedSizeOnDiskOrUncompressedSizeIsRefused()
+    {
+        var meta = Meta();
+        var uncompressedBytes = Encoding.UTF8.GetBytes(meta);
+        var hugeDisk = SyntheticPak.BuildWithEntrySizes(
+            16, "Mods/X/meta.lsx", meta,
+            sizeOnDisk: ulong.MaxValue,
+            uncompressedSize: (ulong)uncompressedBytes.Length);
+        var hugeUncompressed = SyntheticPak.BuildWithEntrySizes(
+            16, "Mods/X/meta.lsx", meta,
+            sizeOnDisk: 16,
+            uncompressedSize: 1UL << 40,
+            compression: LspkPackageFormat.CompressionFlags.MethodZlib);
+
+        var actDisk = () => PakFileParser.ParsePakMeta(new MemoryStream(hugeDisk));
+        var actUncompressed = () => PakFileParser.ParsePakMeta(new MemoryStream(hugeUncompressed));
+
+        actDisk.Should().Throw<InvalidDataException>();
+        actUncompressed.Should().Throw<InvalidDataException>();
+    }
+
+    private static string LargeMeta(int dependencyCount)
+    {
+        var deps = Enumerable.Range(0, dependencyCount)
+            .Select(i => new SyntheticPak.Dependency(
+                $"DependencyModule_{i:D4}_{Guid.NewGuid():N}",
+                new Guid(i + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1).ToString(),
+                SyntheticPak.Version(1, (ulong)(i % 10), (ulong)(i % 100))))
+            .ToArray();
+        return SyntheticPak.MetaLsx("LargeMod", "Large Mod", Uuid, SyntheticPak.Version(1), deps);
+    }
+
+    [Theory]
+    [InlineData(LspkPackageFormat.CompressionFlags.MethodZlib, 200)]
+    [InlineData(LspkPackageFormat.CompressionFlags.MethodZstd, 800)]
+    public void MultiBufferCompressedMetaLsxIsExtractedCompletely(LspkPackageFormat.CompressionFlags compression, int dependencyCount)
+    {
+        var metaXml = LargeMeta(dependencyCount);
+        var pak = SyntheticPak.BuildCompressed(18, compression, ("Mods/LargeMod/meta.lsx", metaXml));
+
+        var parsed = PakFileParser.ParsePakMeta(new ChunkedReadStream(pak, maxChunkSize: 7));
+
+        parsed.MetaFileData.ModuleShortDesc.Uuid.Should().Be(Uuid);
+        parsed.MetaFileData.Dependencies.Should().HaveCount(dependencyCount);
+    }
+
+    [Theory]
+    [InlineData(LspkPackageFormat.CompressionFlags.MethodZlib)]
+    [InlineData(LspkPackageFormat.CompressionFlags.MethodZstd)]
+    public void TruncatedCompressedEntryThrowsInvalidDataException(LspkPackageFormat.CompressionFlags compression)
+    {
+        var meta = Meta();
+        // Build an entry whose compressed bytes decode to fewer bytes than UncompressedSize claims.
+        var compressedBytes = compression == LspkPackageFormat.CompressionFlags.MethodZlib
+            ? CompressZlib(Encoding.UTF8.GetBytes(meta))
+            : CompressZstd(Encoding.UTF8.GetBytes(meta));
+        var pak = SyntheticPak.BuildWithEntrySizes(
+            18, "Mods/X/meta.lsx", meta,
+            sizeOnDisk: (ulong)compressedBytes.Length,
+            uncompressedSize: (ulong)Encoding.UTF8.GetByteCount(meta) + 128,
+            compression: compression);
+
+        var act = () => PakFileParser.ParsePakMeta(new MemoryStream(pak));
+
+        act.Should().Throw<InvalidDataException>();
+    }
+
+    private static byte[] CompressZlib(byte[] data)
+    {
+        using var ms = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(ms, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            z.Write(data);
+        return ms.ToArray();
+    }
+
+    private static byte[] CompressZstd(byte[] data)
+    {
+        using var ms = new MemoryStream();
+        using (var z = new ZstdSharp.CompressionStream(ms, leaveOpen: true))
+            z.Write(data);
+        return ms.ToArray();
+    }
+
+    private sealed class ChunkedReadStream(byte[] data, int maxChunkSize) : Stream
+    {
+        private readonly MemoryStream _inner = new(data, writable: false);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+        public override void Flush() => _inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, Math.Min(count, maxChunkSize));
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 }
