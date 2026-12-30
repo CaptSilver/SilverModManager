@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using DynamicData.Kernel;
 using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Diagnostics.Values;
@@ -63,6 +64,48 @@ internal static class Helpers
             .TryGetFirst(x => x.AsLoadoutItemGroup().AsLoadoutItem().IsEnabled(), out smapi);
 
         return foundSMAPI;
+    }
+
+    public static bool TryGetSMAPIVersion(
+        SMAPILoadoutItem.ReadOnly smapi,
+        ILogger logger,
+        [NotNullWhen(true)] out ISemanticVersion? smapiVersion)
+    {
+        if (!SMAPILoadoutItem.Version.TryGetValue(smapi, out var smapiVersionString))
+        {
+            logger.LogError("Unable to get the version of the SMAPI mod");
+            smapiVersion = null;
+            return false;
+        }
+
+        if (!SemanticVersion.TryParse(smapiVersionString, out smapiVersion))
+        {
+            logger.LogError("Unable to parse `{Version}` as a semantic version", smapiVersionString);
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool TryGetSMAPIVersion(
+        Loadout.ReadOnly loadout,
+        ILogger logger,
+        [NotNullWhen(true)] out ISemanticVersion? smapiVersion)
+        => TryGetSMAPIVersion(loadout, logger, out _, out smapiVersion);
+
+    public static bool TryGetSMAPIVersion(
+        Loadout.ReadOnly loadout,
+        ILogger logger,
+        out SMAPILoadoutItem.ReadOnly smapi,
+        [NotNullWhen(true)] out ISemanticVersion? smapiVersion)
+    {
+        if (!TryGetSMAPI(loadout, out smapi))
+        {
+            smapiVersion = null;
+            return false;
+        }
+
+        return TryGetSMAPIVersion(smapi, logger, out smapiVersion);
     }
 
     public static async ValueTask<IReadOnlyList<ValueTuple<SMAPIManifestLoadoutFile.ReadOnly, Manifest>>> GetAllManifestsAsync(

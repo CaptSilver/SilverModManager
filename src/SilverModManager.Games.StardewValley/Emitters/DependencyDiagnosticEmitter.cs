@@ -15,7 +15,6 @@ using SilverModManager.Games.StardewValley.WebAPI;
 using NexusMods.Paths;
 using SilverModManager.Sdk.Loadouts;
 using StardewModdingAPI;
-using StardewModdingAPI.Toolkit;
 using SMAPIManifest = StardewModdingAPI.Toolkit.Serialization.Models.Manifest;
 
 namespace SilverModManager.Games.StardewValley.Emitters;
@@ -45,13 +44,7 @@ public class DependencyDiagnosticEmitter : ILoadoutDiagnosticEmitter
     {
         var gameVersion = Helpers.GetGameVersion(loadout);
 
-        if (!Helpers.TryGetSMAPI(loadout, out var smapi)) yield break;
-        if (!SMAPILoadoutItem.Version.TryGetValue(smapi, out var smapiStrVersion)) yield break;
-        if (!SemanticVersion.TryParse(smapiStrVersion, out var smapiVersion))
-        {
-            _logger.LogError("Unable to parse `{Version}` as a semantic version", smapiStrVersion);
-            yield break;
-        }
+        if (!Helpers.TryGetSMAPIVersion(loadout, _logger, out var smapiVersion)) yield break;
 
         var loadoutItemIdToManifest = (await Helpers
             .GetAllManifestsAsync(_logger, loadout.Db, loadout, onlyEnabled: false, _manifestPipeline, cancellationToken))
@@ -160,7 +153,7 @@ public class DependencyDiagnosticEmitter : ILoadoutDiagnosticEmitter
 
         var allMissingDependencies = collect
             .SelectMany(kv => kv.MissingDependencies)
-            .Distinct()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -207,9 +200,10 @@ public class DependencyDiagnosticEmitter : ILoadoutDiagnosticEmitter
                 var (loadoutItemId, _) = kv;
                 return LoadoutItem.Load(loadout.Db, loadoutItemId).IsEnabled();
             })
+            .OrderByDescending(kv => kv.Value.Version)
             .Select(kv => (kv.Value.UniqueID, kv.Value.Version))
-            .DistinctBy(kv => kv.UniqueID)
-            .ToImmutableDictionary(kv => kv.UniqueID, kv => kv.Version);
+            .DistinctBy(kv => kv.UniqueID, StringComparer.OrdinalIgnoreCase)
+            .ToImmutableDictionary(kv => kv.UniqueID, kv => kv.Version, StringComparer.OrdinalIgnoreCase);
 
         var collect = loadoutItemIdToManifest
             .Where(kv =>
@@ -255,7 +249,7 @@ public class DependencyDiagnosticEmitter : ILoadoutDiagnosticEmitter
 
         var allMissingDependencies = collect
             .Select(tuple => tuple.DependencyId)
-            .Distinct()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();

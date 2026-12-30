@@ -47,7 +47,6 @@ public class SMAPIGameVersionDiagnosticEmitter : ILoadoutDiagnosticEmitter
         if (gameToSMAPIMappings is null) yield break;
 
         var gameVersion = Helpers.GetGameVersion(loadout);
-        // var gameVersion = new SemanticVersion("1.6.12");
 
         if (!Helpers.TryGetSMAPI(loadout, out var smapi))
         {
@@ -65,19 +64,7 @@ public class SMAPIGameVersionDiagnosticEmitter : ILoadoutDiagnosticEmitter
             yield break;
         }
 
-        if (!SMAPILoadoutItem.Version.TryGetValue(smapi, out var smapiVersionString))
-        {
-            _logger.LogError("Unable to get the version of the SMAPI mod");
-            yield break;
-        }
-
-        if (!SemanticVersion.TryParse(smapiVersionString, out var smapiVersion))
-        {
-            _logger.LogError("Unable to parse `{Version}` as a semantic version", smapiVersionString);
-            yield break;
-        }
-
-        // var smapiVersion = new SemanticVersion("4.1.10");
+        if (!Helpers.TryGetSMAPIVersion(smapi, _logger, out var smapiVersion)) yield break;
 
         if (!TryGetValue(smapiToGameMappings, smapiVersion, useEquals: true, out var supportedGameVersions))
         {
@@ -106,7 +93,7 @@ public class SMAPIGameVersionDiagnosticEmitter : ILoadoutDiagnosticEmitter
     {
         if (!TryGetValue(gameToSMAPIMappings, gameVersion, useEquals: false, out var supportedSMAPIVersion))
         {
-            _logger.LogWarning("Found details for game version {GameVersion}", gameVersion);
+            _logger.LogWarning("Found no details for game version {GameVersion}", gameVersion);
             return null;
         }
 

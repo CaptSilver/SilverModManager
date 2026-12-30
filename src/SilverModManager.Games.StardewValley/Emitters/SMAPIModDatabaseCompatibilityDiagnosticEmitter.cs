@@ -11,7 +11,6 @@ using SilverModManager.Games.StardewValley.WebAPI;
 using NexusMods.Paths;
 using SilverModManager.Sdk.FileStore;
 using SilverModManager.Sdk.Loadouts;
-using StardewModdingAPI.Toolkit;
 using StardewModdingAPI.Toolkit.Framework.ModData;
 using ModStatus = StardewModdingAPI.Toolkit.Framework.ModData.ModStatus;
 using SMAPIManifest = StardewModdingAPI.Toolkit.Serialization.Models.Manifest;
@@ -61,13 +60,7 @@ public class SMAPIModDatabaseCompatibilityDiagnosticEmitter : ILoadoutDiagnostic
     {
         var gameVersion = Helpers.GetGameVersion(loadout);
 
-        if (!Helpers.TryGetSMAPI(loadout, out var smapi)) yield break;
-        if (!SMAPILoadoutItem.Version.TryGetValue(smapi, out var smapiStrVersion)) yield break;
-        if (!SemanticVersion.TryParse(smapiStrVersion, out var smapiVersion))
-        {
-            _logger.LogError("Unable to parse `{Version}` as a semantic version", smapiStrVersion);
-            yield break;
-        }
+        if (!Helpers.TryGetSMAPIVersion(loadout, _logger, out var smapi, out var smapiVersion)) yield break;
 
         var modDatabase = await GetModDatabase(smapi, cancellationToken);
         if (modDatabase is null) yield break;

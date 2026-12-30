@@ -11,7 +11,6 @@ using SilverModManager.Games.StardewValley.Models;
 using SilverModManager.Games.StardewValley.WebAPI;
 using NexusMods.Paths;
 using SilverModManager.Sdk.Loadouts;
-using StardewModdingAPI.Toolkit;
 using SMAPIManifest = StardewModdingAPI.Toolkit.Serialization.Models.Manifest;
 
 namespace SilverModManager.Games.StardewValley.Emitters;
@@ -43,13 +42,7 @@ public class VersionDiagnosticEmitter : ILoadoutDiagnosticEmitter
     {
         var gameVersion = Helpers.GetGameVersion(loadout);
 
-        if (!Helpers.TryGetSMAPI(loadout, out var smapi)) yield break;
-        if (!SMAPILoadoutItem.Version.TryGetValue(smapi, out var smapiStrVersion)) yield break;
-        if (!SemanticVersion.TryParse(smapiStrVersion, out var smapiVersion))
-        {
-            _logger.LogError("Unable to parse `{Version}` as a semantic version", smapiStrVersion);
-            yield break;
-        }
+        if (!Helpers.TryGetSMAPIVersion(loadout, _logger, out var smapiVersion)) yield break;
 
         var manifests = await Helpers.GetAllManifestsAsync(_logger, loadout.Db, loadout, onlyEnabled: true, _manifestPipeline, cancellationToken);
 
