@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using SilverModManager.Sdk.Settings;
 using SilverModManager.Abstractions.Diagnostics;
+using SilverModManager.Abstractions.Diagnostics.Writer;
 using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Games.Tools;
 using SilverModManager.Abstractions.Diagnostics.Emitters;
@@ -121,8 +122,7 @@ public static class Services
         // Diagnostics
         coll.AddAllSingleton<IDiagnosticManager, DiagnosticManager>();
         coll.AddSettings<DiagnosticSettings>();
-        // Only a fallback: the UI registers a writer with its own value formatters first, and that one wins.
-        coll.TryAddSingleton<IDiagnosticWriter, PlainDiagnosticWriter>();
+        coll.AddDiagnosticWriter();
         coll.TryAddSingleton<IBackupOverflowPrompt, RefusingBackupOverflowPrompt>();
         coll.TryAddSingleton(BackupLimit.Default);
         coll.TryAddSingleton<ArchiveVersionsAtApply>();

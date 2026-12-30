@@ -24,7 +24,10 @@ public static class ModUnitPriorities
     {
         var byGroup = new Dictionary<EntityId, ulong>();
         foreach (var row in LoadoutItemGroupPriority.FindByLoadout(loadout.Db, loadout))
-            byGroup[row.TargetId] = row.Priority.Value;
+        {
+            if (!byGroup.TryGetValue(row.TargetId, out var existing) || row.Priority.Value > existing)
+                byGroup[row.TargetId] = row.Priority.Value;
+        }
 
         var priorities = new Dictionary<string, ulong>(StringComparer.Ordinal);
         foreach (var item in LoadoutItem.FindByLoadout(loadout.Db, loadout).OfTypeLoadoutItemWithTargetPath())

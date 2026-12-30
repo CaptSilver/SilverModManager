@@ -1,16 +1,19 @@
-using SilverModManager.Abstractions.Diagnostics;
+using JetBrains.Annotations;
 using SilverModManager.Abstractions.Diagnostics.References;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.MnemonicDB.Abstractions;
 
-namespace SilverModManager.App.UI.DiagnosticSystem;
+namespace SilverModManager.Abstractions.Diagnostics;
 
-internal sealed class LoadoutItemGroupFormatter(IConnection conn) : IValueFormatter<LoadoutItemGroupReference>
+/// <summary>
+/// Formats a <see cref="LoadoutItemGroupReference"/> as its group name.
+/// </summary>
+[PublicAPI]
+public sealed class LoadoutItemGroupFormatter(IConnection conn) : IValueFormatter<LoadoutItemGroupReference>
 {
-
+    /// <inheritdoc />
     public void Format(IDiagnosticWriter writer, ref DiagnosticWriterState state, LoadoutItemGroupReference value)
     {
-        // TODO: custom markdown control
         var loadoutItemGroup = LoadoutItemGroup.Load(conn.Db, value.DataId);
         if (loadoutItemGroup.IsValid())
         {

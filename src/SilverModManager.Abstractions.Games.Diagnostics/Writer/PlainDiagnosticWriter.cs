@@ -3,8 +3,8 @@ using JetBrains.Annotations;
 namespace SilverModManager.Abstractions.Diagnostics;
 
 /// <summary>
-/// A <see cref="IDiagnosticWriter"/> that writes every value with <c>ToString</c>. It is for hosts without the UI's
-/// value formatters, such as the command line; the UI registers its own writer ahead of it.
+/// A <see cref="IDiagnosticWriter"/> that writes every value with <c>ToString</c>. It is for minimal hosts without
+/// an <c>IConnection</c> or registered value formatters.
 /// </summary>
 [PublicAPI]
 public sealed class PlainDiagnosticWriter : IDiagnosticWriter

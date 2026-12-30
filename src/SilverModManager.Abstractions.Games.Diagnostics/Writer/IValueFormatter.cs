@@ -1,7 +1,6 @@
 using JetBrains.Annotations;
-using SilverModManager.Abstractions.Diagnostics;
 
-namespace SilverModManager.App.UI.DiagnosticSystem;
+namespace SilverModManager.Abstractions.Diagnostics;
 
 /// <summary>
 /// Marker interface for value formatters. This should never be implemented

@@ -126,19 +126,19 @@ public abstract class ASortOrderVariety<TKey, TReactiveSortItem, TItemLoadoutDat
         CancellationToken token = default) =>
         MoveWithRetry(sortOrderId, db, token, startingOrder =>
         {
-            // prepare the data for moving
-            var sortedSourceItems = new List<TItemSortData>();
+            var stagingList = startingOrder.ToList();
+
+            // prepare the data for moving, tracking list positions rather than stored SortIndex values
+            var indexedSourceItems = new List<(int Index, TItemSortData Item)>();
             foreach (var key in itemsToMove)
             {
-                var found = startingOrder.FirstOrOptional(item => item.Key.Equals(key));
-                if (found.HasValue)
-                    sortedSourceItems.Add(found.Value);
+                var foundIndex = stagingList.FindIndex(item => item.Key.Equals(key));
+                if (foundIndex != -1)
+                    indexedSourceItems.Add((foundIndex, stagingList[foundIndex]));
                 else
                     _logger.LogWarning("Unable to move Item: {ItemKey} not found in sort order {SortOrderId}", key, sortOrderId);
             }
-            sortedSourceItems = sortedSourceItems.OrderBy(item => item.SortIndex).ToList();
-
-            var stagingList = startingOrder.ToList();
+            indexedSourceItems.Sort(static (a, b) => a.Index.CompareTo(b.Index));
 
             // Determine the index of the drop target item
             var dropTargetIndex = stagingList.FindIndex(item => item.Key.Equals(dropTargetItem));
@@ -153,12 +153,14 @@ public abstract class ASortOrderVariety<TKey, TReactiveSortItem, TItemLoadoutDat
             var insertPositionIndex = targetIndex;
 
             // Adjust the insert position index to account for any items before the target index that are also being moved
-            foreach (var item in sortedSourceItems)
+            foreach (var (index, _) in indexedSourceItems)
             {
-                if (!(item.SortIndex < targetIndex))
+                if (!(index < targetIndex))
                     break;
                 insertPositionIndex--;
             }
+
+            var sortedSourceItems = indexedSourceItems.Select(entry => entry.Item).ToList();
 
             // Remove items from the staging list and insert them at the new adjusted position
             stagingList.Remove(sortedSourceItems);
@@ -172,15 +174,14 @@ public abstract class ASortOrderVariety<TKey, TReactiveSortItem, TItemLoadoutDat
         {
             var stagingList = startingOrder.ToList();
 
-            // get the index of the source item
-            var foundItem = stagingList.FirstOrOptional(item => item.Key.Equals(sourceItem));
-            if (!foundItem.HasValue)
+            // get the list position of the source item
+            var currentIndex = stagingList.FindIndex(item => item.Key.Equals(sourceItem));
+            if (currentIndex == -1)
             {
                 _logger.LogWarning("Source item {SourceItem} not found in sort order {SortOrderId}", sourceItem, sortOrderId);
                 return null;
             }
-            var sortOrderItem = foundItem.Value;
-            var currentIndex = sortOrderItem.SortIndex;
+            var sortOrderItem = stagingList[currentIndex];
 
             // Ensure the new index is within bounds
             var newIndex = Math.Clamp(currentIndex + delta, 0, stagingList.Count - 1);
@@ -357,18 +358,17 @@ public abstract class ASortOrderVariety<TKey, TReactiveSortItem, TItemLoadoutDat
         // transaction id, and one that lands after an apply recorded itself reads as a change to apply again.
         if (tx.IsEmpty) return true;
 
-        var sortOrderTxId = GetMaxTxIdForSortOrder(sortOrderId, startingDb) ;
-        if (sortOrderTxId == default(TxId)) return false;
-        
-        tx.Add(sortOrderId, sortOrderTxId,
-            (_ ,txDb, orderId, oldTxId) =>
+        var startingSnapshot = CaptureSortOrderSnapshot(sortOrderId, startingDb);
+        if (startingSnapshot is null) return false;
+
+        tx.Add(sortOrderId, startingSnapshot.Value,
+            (_, txDb, orderId, oldSnapshot) =>
             {
-                var currentTxId = GetMaxTxIdForSortOrder(orderId, txDb);
-                
-                if (currentTxId > oldTxId || currentTxId == default(TxId))
+                var currentSnapshot = CaptureSortOrderSnapshot(orderId, txDb);
+                if (currentSnapshot is null || !currentSnapshot.Value.Matches(oldSnapshot))
                 {
                     throw new InvalidOperationException(
-                        $"Unable to complete transaction: Sort Order {orderId} changed, Current TxId: {currentTxId}, Old TxId: {oldTxId}");
+                        $"Unable to complete transaction: Sort Order {orderId} changed, Current TxId: {currentSnapshot?.MaxTxId ?? default}, Old TxId: {oldSnapshot.MaxTxId}");
                 }
             });
         
@@ -469,6 +469,45 @@ public abstract class ASortOrderVariety<TKey, TReactiveSortItem, TItemLoadoutDat
                 maxTxId = maxId;
         }
         return maxTxId;
+    }
+
+    private readonly record struct SortOrderSnapshot(TxId MaxTxId, EntityId[] ItemIds, int TotalDatomCount)
+    {
+        public bool Matches(SortOrderSnapshot other) =>
+            MaxTxId == other.MaxTxId
+            && TotalDatomCount == other.TotalDatomCount
+            && ItemIds.AsSpan().SequenceEqual(other.ItemIds);
+    }
+
+    /// <summary>
+    /// Captures the highest transaction id, the live child item entity ids, and the live datom count of
+    /// <paramref name="sortOrderId"/> so concurrent item deletions (which do not bump any surviving datom's
+    /// transaction id) and attribute retractions are detected alongside updates and additions.
+    /// </summary>
+    private static SortOrderSnapshot? CaptureSortOrderSnapshot(SortOrderId sortOrderId, IDb db)
+    {
+        var sortOrder = SortOrder.Load(db, sortOrderId);
+        if (!sortOrder.IsValid()) return null;
+
+        var orderDatoms = db.Get(sortOrderId);
+        var maxTxId = orderDatoms.Max(datom => datom.T);
+        var totalDatomCount = orderDatoms.Count;
+
+        var itemIds = new List<EntityId>();
+        foreach (var d in db.Datoms(SortOrderItem.ParentSortOrder, sortOrderId))
+        {
+            itemIds.Add(d.E);
+            var itemDatoms = db.Get(d.E);
+            totalDatomCount += itemDatoms.Count;
+            foreach (var datom in itemDatoms)
+            {
+                if (datom.T > maxTxId)
+                    maxTxId = datom.T;
+            }
+        }
+
+        itemIds.Sort();
+        return new SortOrderSnapshot(maxTxId, itemIds.ToArray(), totalDatomCount);
     }
 
 #endregion protected members

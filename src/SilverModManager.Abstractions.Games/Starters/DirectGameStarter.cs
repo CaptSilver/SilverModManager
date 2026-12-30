@@ -74,9 +74,12 @@ public sealed class DirectGameStarter(IToolRunner toolRunner, IProcessRunner pro
     {
         var command = new Command(program.ToString())
             .WithArguments(arguments)
-            .WithWorkingDirectory(program.Parent.ToString());
+            .WithWorkingDirectory(program.Parent.ToString())
+            .WithValidation(CommandResultValidation.None);
 
-        await processRunner.RunAsync(command, cancellationToken: token);
+        var result = await processRunner.RunAsync(command, cancellationToken: token);
+        if (result is { ExitCode: not 0 })
+            logger.LogWarning("Application closed with a non-zero exit code ({ExitCode}): {Application}", result.ExitCode, program);
     }
 
     private async Task RunWithShell(AbsolutePath program, string[] arguments, CancellationToken token)

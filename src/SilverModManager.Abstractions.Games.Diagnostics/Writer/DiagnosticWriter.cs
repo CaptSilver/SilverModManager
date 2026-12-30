@@ -1,16 +1,24 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
-using SilverModManager.Abstractions.Diagnostics;
 using SilverModManager.Sdk.Errors;
 
-namespace SilverModManager.App.UI.DiagnosticSystem;
+namespace SilverModManager.Abstractions.Diagnostics;
 
-internal sealed class DiagnosticWriter : IDiagnosticWriter
+/// <summary>
+/// Formats diagnostic templates using registered <see cref="IValueFormatter"/> implementations and escapes
+/// unformatted outside text according to the active <see cref="DiagnosticWriterMode"/>.
+/// </summary>
+[PublicAPI]
+public sealed class DiagnosticWriter : IDiagnosticWriter
 {
     private readonly ILogger<DiagnosticWriter> _logger;
     private readonly IValueFormatter[] _formatters;
 
+    /// <summary>
+    /// Creates a writer backed by the supplied <paramref name="formatters"/>.
+    /// </summary>
     public DiagnosticWriter(
         ILogger<DiagnosticWriter> logger,
         IEnumerable<IValueFormatter> formatters)
@@ -28,6 +36,7 @@ internal sealed class DiagnosticWriter : IDiagnosticWriter
         return false;
     }
 
+    /// <inheritdoc />
     public void Write<T>(ref DiagnosticWriterState state, T value) where T : notnull
     {
         if (TryGetFormatter<T>(out var formatter))
@@ -40,6 +49,7 @@ internal sealed class DiagnosticWriter : IDiagnosticWriter
         }
     }
 
+    /// <inheritdoc />
     public void WriteValueType<T>(ref DiagnosticWriterState state, T value) where T : struct
     {
         if (TryGetFormatter<T>(out var formatter))
@@ -52,6 +62,7 @@ internal sealed class DiagnosticWriter : IDiagnosticWriter
         }
     }
 
+    /// <inheritdoc />
     public void Write(ref DiagnosticWriterState state, ReadOnlySpan<char> value)
     {
         foreach (var c in value)

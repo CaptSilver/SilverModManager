@@ -1,16 +1,19 @@
-using SilverModManager.Abstractions.Diagnostics;
+using JetBrains.Annotations;
 using SilverModManager.Abstractions.Diagnostics.References;
-using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.MnemonicDB.Abstractions;
 using SilverModManager.Sdk.Loadouts;
 
-namespace SilverModManager.App.UI.DiagnosticSystem;
+namespace SilverModManager.Abstractions.Diagnostics;
 
-internal sealed class LoadoutReferenceFormatter(IConnection conn) : IValueFormatter<LoadoutReference>
+/// <summary>
+/// Formats a <see cref="LoadoutReference"/> as its loadout name.
+/// </summary>
+[PublicAPI]
+public sealed class LoadoutReferenceFormatter(IConnection conn) : IValueFormatter<LoadoutReference>
 {
+    /// <inheritdoc />
     public void Format(IDiagnosticWriter writer, ref DiagnosticWriterState state, LoadoutReference value)
     {
-        // TODO: custom markdown control
         var loadout = Loadout.Load(conn.Db, value.DataId);
         if (loadout.IsValid())
         {

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using SilverModManager.Abstractions.Diagnostics;
 using SilverModManager.Abstractions.Diagnostics.References;
+using SilverModManager.Abstractions.Diagnostics.Values;
 using SilverModManager.Abstractions.Games;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.DataModel.CommandLine.Verbs;
@@ -36,6 +37,26 @@ public class DiagnosticVerbTests(IServiceProvider provider)
         {
             writer.Write(ref state, "Saw ");
             writer.Write(ref state, new Opaque());
+        }
+    }
+
+    /// <summary>Message data exercising entity references, a named link, and a markdown fragment.</summary>
+    private readonly record struct RichDiagnosticData(
+        LoadoutItemGroupReference Group,
+        LoadoutReference Loadout,
+        NamedLink Link,
+        MarkdownFragment Note) : IDiagnosticMessageData
+    {
+        public void Format(IDiagnosticWriter writer, ref DiagnosticWriterState state, DiagnosticMessage message)
+        {
+            writer.Write(ref state, "Group ".AsSpan());
+            writer.Write(ref state, Group);
+            writer.Write(ref state, " in ".AsSpan());
+            writer.Write(ref state, Loadout);
+            writer.Write(ref state, " see ".AsSpan());
+            writer.WriteValueType(ref state, Link);
+            writer.Write(ref state, " ".AsSpan());
+            writer.WriteValueType(ref state, Note);
         }
     }
 
@@ -284,5 +305,87 @@ public class DiagnosticVerbTests(IServiceProvider provider)
         output.Should().Contain("no ignored finding with index 5");
         SubjectsOf(loadout).Should().Equal("Game|a.dll");
         await manager.DidNotReceiveWithAnyArgs().RefreshAsync(default);
+    }
+
+    [Fact]
+    public async Task HeadlessRegistrationFormatsReferencesAndLinksWithoutRecordSyntax()
+    {
+        var connection = provider.GetRequiredService<IConnection>();
+        using var tx = connection.BeginTransaction();
+        var metadata = new GameInstallMetadata.New(tx)
+        {
+            Path = "/tmp/diagnostic-verb-tests-" + Guid.NewGuid(),
+            Name = "Diagnostic Verb Game",
+            Store = GameStore.Unknown,
+            Game = GameId.From("DiagnosticVerbGame-" + Guid.NewGuid()),
+        };
+        var loadoutNew = new Loadout.New(tx)
+        {
+            Name = "Headless Test Loadout",
+            ShortName = "HL" + Guid.NewGuid().ToString("N")[..6],
+            InstallationId = metadata,
+            LoadoutKind = LoadoutKind.Default,
+            Revision = 0,
+            GameVersion = VanityVersion.From("Unknown"),
+        };
+        var groupNew = new LoadoutItemGroup.New(tx, out var groupId)
+        {
+            IsGroup = true,
+            LoadoutItem = new LoadoutItem.New(tx, groupId)
+            {
+                Name = "SkyUI Mod",
+                LoadoutId = loadoutNew,
+            },
+        };
+        var result = await tx.Commit();
+        var loadout = result.Remap(loadoutNew);
+        var group = result.Remap(groupNew);
+
+        var diagnostic = new Diagnostic<RichDiagnosticData>
+        {
+            Id = new DiagnosticId("TEST", 9),
+            Title = "Rich diagnostic",
+            Severity = DiagnosticSeverity.Warning,
+            Summary = DiagnosticMessage.From("unused"),
+            Details = DiagnosticMessage.From("unused"),
+            DataReferences = new Dictionary<DataReferenceDescription, IDataReference>(),
+            MessageData = new RichDiagnosticData(
+                group.ToReference(loadout),
+                loadout.ToReference(),
+                new NamedLink("Mod Page", new Uri("https://example.com/mods/42")),
+                new MarkdownFragment("check `foo_bar`")),
+        };
+
+        var manager = Substitute.For<IDiagnosticManager>();
+        manager.GetLoadoutDiagnostics(loadout.LoadoutId).Returns(Observable.Return<Diagnostic[]>([diagnostic]));
+        manager.RefreshAsync(loadout.LoadoutId).Returns(Task.CompletedTask);
+
+        // Use the IDiagnosticWriter registered by AddDataModel() in the headless CLI test host.
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddDefaultParsers()
+            .AddSingleton(connection)
+            .AddSingleton<CommandLineConfigurator>()
+            .AddCLI()
+            .AddModule("loadout", "Commands for managing a specific loadout")
+            .AddSingleton(manager)
+            .AddSingleton(provider.GetRequiredService<IDiagnosticWriter>())
+            .AddDiagnosticVerbs()
+            .BuildServiceProvider();
+
+        var renderer = new LoggingRenderer();
+        var exitCode = await services.GetRequiredService<CommandLineConfigurator>()
+            .RunAsync(["loadout", "diagnostics", "--loadout", loadout.LoadoutId.Value.ToString()], renderer, CancellationToken.None);
+        var output = string.Concat(renderer.Logs.OfType<Text>().Select(t => t.Template));
+
+        exitCode.Should().Be(0);
+        output.Should().Contain("SkyUI Mod");
+        output.Should().Contain("Headless Test Loadout");
+        output.Should().Contain("[Mod Page](https://example.com/mods/42)");
+        output.Should().Contain("https://example.com/mods/42");
+        output.Should().Contain("check foo_bar");
+        output.Should().NotContain("LoadoutItemGroupReference {");
+        output.Should().NotContain("LoadoutReference {");
+        output.Should().NotContain("NamedLink {");
     }
 }

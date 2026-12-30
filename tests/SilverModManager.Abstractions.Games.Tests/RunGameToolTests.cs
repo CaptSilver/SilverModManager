@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using SilverModManager.Abstractions.Games.Starters;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Sdk.Loadouts;
 using SilverModManager.Games.TestFramework;
@@ -661,6 +662,67 @@ public class RunGameToolTests(ITestOutputHelper helper) : AIsolatedGameTest<RunG
         started!.TargetFilePath.Should().EndWith("launcher.exe");
         started.Arguments.Should().Be("-caller -extra");
         ToolRunner.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task NonPrimaryExe_OnANativeBuild_WithNonZeroExitCode_DisablesValidationAndStillWaitsForGame()
+    {
+        MakeBuildNative();
+        var loadout = await LoadoutManager.CreateLoadout(GameInstallation, Guid.NewGuid().ToString());
+        CliWrap.Command? started = null;
+        _processRunner.RunAsync(Arg.Any<CliWrap.Command>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            started = call.Arg<CliWrap.Command>();
+            if (started.Validation != CliWrap.CommandResultValidation.None)
+                throw new CliWrap.Exceptions.CommandExecutionException(started, 1, "Process exited with non-zero code");
+            return Task.FromResult(new CliWrap.CommandResult(1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        });
+        var (scans, _) = ScriptInstallationScans("10", "10", "");
+
+        await new LauncherTool(ServiceProvider, Game).Execute(loadout, CancellationToken.None, []);
+
+        started.Should().NotBeNull();
+        started!.Validation.Should().Be(CliWrap.CommandResultValidation.None);
+        scans().Should().BeGreaterThanOrEqualTo(3, "WaitUntilGone must still run when the launched command exits non-zero");
+        Session.Events.Should().Equal("lock", "running", "finish", "release");
+    }
+
+    [Fact]
+    public async Task DirectGameStarter_OnNativeNonZeroExit_LogsWarningAndWaitsUntilGone()
+    {
+        var prefixResolver = Substitute.For<IPrefixResolver>();
+        prefixResolver.Resolve(Arg.Any<GameInstallation>()).Returns(PrefixResolution.Native("runs natively"));
+        var processRunner = Substitute.For<IProcessRunner>();
+        processRunner.RunAsync(Arg.Any<CliWrap.Command>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            var command = call.Arg<CliWrap.Command>();
+            if (command.Validation != CliWrap.CommandResultValidation.None)
+                throw new CliWrap.Exceptions.CommandExecutionException(command, 42, "Process exited with code 42");
+            return Task.FromResult(new CliWrap.CommandResult(42, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        });
+        var detector = Substitute.For<IRunningGameDetector>();
+        var warnings = new List<string>();
+        var logger = new RecordingLogger<DirectGameStarter>(warnings);
+        var starter = new DirectGameStarter(Substitute.For<IToolRunner>(), processRunner, prefixResolver, detector, logger);
+        var request = Starters.StarterRequests.For(client: null);
+        var launch = Substitute.For<IGameLaunch>();
+
+        var outcome = await starter.Start(request, launch, CancellationToken.None);
+
+        outcome.Should().Be(GameStartOutcome.Exited);
+        await detector.Received(1).WaitUntilGone(request.Installation, Arg.Any<GoneWait>(), CancellationToken.None);
+        warnings.Should().ContainSingle().Which.Should().Contain("42");
+    }
+
+    private sealed class RecordingLogger<T>(List<string> warnings) : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+                warnings.Add(formatter(state, exception));
+        }
     }
 
     [Fact]

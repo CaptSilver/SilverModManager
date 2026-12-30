@@ -1,11 +1,16 @@
-using SilverModManager.Abstractions.Diagnostics;
+using JetBrains.Annotations;
 using SilverModManager.Abstractions.Diagnostics.Values;
 using SilverModManager.Sdk.Errors;
 
-namespace SilverModManager.App.UI.DiagnosticSystem;
+namespace SilverModManager.Abstractions.Diagnostics;
 
-internal sealed class NamedLinkFormatter : IValueFormatter<NamedLink>
+/// <summary>
+/// Formats a <see cref="NamedLink"/> as a Markdown hyperlink in Markdown mode and its URI in plain text mode.
+/// </summary>
+[PublicAPI]
+public sealed class NamedLinkFormatter : IValueFormatter<NamedLink>
 {
+    /// <inheritdoc />
     public void Format(IDiagnosticWriter writer, ref DiagnosticWriterState state, NamedLink value)
     {
         switch (state.Mode)
