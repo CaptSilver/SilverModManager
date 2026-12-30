@@ -147,4 +147,162 @@ public class Cyberpunk2077DiagnosticTests(ITestOutputHelper outputHelper) : ACyb
             return false;
         }
     }
+
+    [Fact]
+    public async Task SplitDisabledDependencyReturnsDiagnosticWithoutThrowing()
+    {
+        var pattern = PatternDefinitions.Definitions.First(t => t.DependencyName == "Virtual Atelier");
+        var emitter = Game.DiagnosticEmitters.OfType<PatternBasedDependencyEmitter>().First();
+
+        var loadout = await CreateLoadout();
+
+        // Install a dependant mod that references Virtual Atelier (backed up in FileStore)
+        {
+            var filesToBackup = new List<ArchivedFileEntry>();
+            using var tx = Connection.BeginTransaction();
+            var pluginMod = AddEmptyGroup(tx, loadout, "AtelierShopMod");
+            var searchPattern = pattern.DependantSearchPatterns[0];
+            var relativePath = searchPattern.Path.Path.Join("shop").WithExtension(searchPattern.Extension);
+            var gamePath = new GamePath(searchPattern.Path.LocationId, relativePath);
+            var content = TemplateData(pattern.DependencyName);
+            var contentArray = Encoding.UTF8.GetBytes(content);
+            AddFile(tx, loadout, pluginMod, gamePath, content);
+            filesToBackup.Add(new ArchivedFileEntry(
+                new MemoryStreamFactory(gamePath.FileName, new MemoryStream(contentArray)),
+                FileIdentity.XxHash3(contentArray.xxHash3()),
+                Size.FromLong(contentArray.Length)));
+
+            await FileStore.BackupFiles(filesToBackup);
+            await tx.Commit();
+        }
+
+        Refresh(ref loadout);
+
+        // Split Virtual Atelier's dependency paths across two groups and disable the second group
+        LoadoutItemGroupId disabledGroupId;
+        {
+            using var tx = Connection.BeginTransaction();
+            var partA = AddEmptyGroup(tx, loadout, "VirtualAtelierPartA");
+            var partB = AddEmptyGroup(tx, loadout, "VirtualAtelierPartB");
+            tx.Add(partB, LoadoutItem.Disabled, Null.Instance);
+
+            AddFile(tx, loadout, partA, pattern.DependencyPaths[0]);
+            AddFile(tx, loadout, partA, pattern.DependencyPaths[1]);
+            AddFile(tx, loadout, partB, pattern.DependencyPaths[2]);
+
+            var result = await tx.Commit();
+            disabledGroupId = LoadoutItemGroupId.From(result[partB]);
+        }
+
+        Refresh(ref loadout);
+
+        var diagnostics = await emitter.Diagnose(loadout, CancellationToken.None).ToListAsync();
+
+        var disabledDiagnostic = diagnostics
+            .OfType<Diagnostic<Diagnostics.DisabledGroupDependencyWithStringSegmentMessageData>>()
+            .Should()
+            .ContainSingle(d => d.MessageData.DependencyName == "Virtual Atelier")
+            .Subject;
+
+        disabledDiagnostic.MessageData.DependencyGroup.DataId.Should().Be(disabledGroupId);
+    }
+
+    [Fact]
+    public async Task SplitDependencyWithOnlyFileDisabledEmitsDiagnosticWithoutThrowing()
+    {
+        var pattern = PatternDefinitions.Definitions.First(t => t.DependencyName == "Virtual Atelier");
+        var emitter = Game.DiagnosticEmitters.OfType<PatternBasedDependencyEmitter>().First();
+
+        var loadout = await CreateLoadout();
+
+        // Install a dependant mod that references Virtual Atelier
+        {
+            var filesToBackup = new List<ArchivedFileEntry>();
+            using var tx = Connection.BeginTransaction();
+            var pluginMod = AddEmptyGroup(tx, loadout, "AtelierShopMod");
+            var searchPattern = pattern.DependantSearchPatterns[0];
+            var relativePath = searchPattern.Path.Path.Join("shop").WithExtension(searchPattern.Extension);
+            var gamePath = new GamePath(searchPattern.Path.LocationId, relativePath);
+            var content = TemplateData(pattern.DependencyName);
+            var contentArray = Encoding.UTF8.GetBytes(content);
+            AddFile(tx, loadout, pluginMod, gamePath, content);
+            filesToBackup.Add(new ArchivedFileEntry(
+                new MemoryStreamFactory(gamePath.FileName, new MemoryStream(contentArray)),
+                FileIdentity.XxHash3(contentArray.xxHash3()),
+                Size.FromLong(contentArray.Length)));
+
+            await FileStore.BackupFiles(filesToBackup);
+            await tx.Commit();
+        }
+
+        Refresh(ref loadout);
+
+        // Split Virtual Atelier's paths across two enabled groups and disable only the file item itself
+        {
+            using var tx = Connection.BeginTransaction();
+            var partA = AddEmptyGroup(tx, loadout, "VirtualAtelierPartA");
+            var partB = AddEmptyGroup(tx, loadout, "VirtualAtelierPartB");
+
+            AddFile(tx, loadout, partA, pattern.DependencyPaths[0]);
+            AddFile(tx, loadout, partA, pattern.DependencyPaths[1]);
+            var disabledFile = AddFile(tx, loadout, partB, pattern.DependencyPaths[2]);
+            tx.Add(disabledFile, LoadoutItem.Disabled, Null.Instance);
+
+            await tx.Commit();
+        }
+
+        Refresh(ref loadout);
+
+        var diagnostics = await emitter.Diagnose(loadout, CancellationToken.None).ToListAsync();
+
+        diagnostics.Any(d => d switch
+        {
+            Diagnostic<Diagnostics.MissingModWithKnownNexusUriWithStringSegmentMessageData> missing => missing.MessageData.DependencyName == "Virtual Atelier",
+            Diagnostic<Diagnostics.DisabledGroupDependencyWithStringSegmentMessageData> disabled => disabled.MessageData.DependencyName == "Virtual Atelier",
+            _ => false,
+        }).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task DiagnosePropagatesCancellationDuringContentSearch()
+    {
+        var pattern = PatternDefinitions.Definitions.First(t => t.DependencyName == "Virtual Atelier");
+        var emitter = Game.DiagnosticEmitters.OfType<PatternBasedDependencyEmitter>().First();
+
+        var loadout = await CreateLoadout();
+
+        {
+            var filesToBackup = new List<ArchivedFileEntry>();
+            using var tx = Connection.BeginTransaction();
+            var pluginMod = AddEmptyGroup(tx, loadout, "AtelierShopMod");
+            var searchPattern = pattern.DependantSearchPatterns[0];
+            var relativePath = searchPattern.Path.Path.Join("shop").WithExtension(searchPattern.Extension);
+            var gamePath = new GamePath(searchPattern.Path.LocationId, relativePath);
+            var content = TemplateData(pattern.DependencyName);
+            var contentArray = Encoding.UTF8.GetBytes(content);
+            AddFile(tx, loadout, pluginMod, gamePath, content);
+            filesToBackup.Add(new ArchivedFileEntry(
+                new MemoryStreamFactory(gamePath.FileName, new MemoryStream(contentArray)),
+                FileIdentity.XxHash3(contentArray.xxHash3()),
+                Size.FromLong(contentArray.Length)));
+
+            await FileStore.BackupFiles(filesToBackup);
+            await tx.Commit();
+        }
+
+        Refresh(ref loadout);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var act = async () => await emitter.Diagnose(loadout, cts.Token).ToListAsync(CancellationToken.None);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+
+        var loadoutFile = LoadoutItem.FindByLoadout(loadout.Db, loadout)
+            .OfTypeLoadoutItemWithTargetPath()
+            .OfTypeLoadoutFile()
+            .First();
+        var searchAct = async () => await emitter.SearchContents(loadoutFile, pattern.DependantSearchPatterns[0].Regex.Value, cts.Token);
+        await searchAct.Should().ThrowAsync<OperationCanceledException>();
+    }
 }

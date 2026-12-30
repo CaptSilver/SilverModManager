@@ -11,7 +11,6 @@ using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
 using NexusMods.Paths.Trees;
 using NexusMods.Paths.Trees.Traits;
-using SilverModManager.Sdk.IO;
 using SilverModManager.Sdk.FileStore;
 using SilverModManager.Sdk.Library;
 using SilverModManager.Sdk.Games;
@@ -30,26 +29,12 @@ public class RedModInstaller : ALibraryArchiveInstaller
     private static readonly RelativePath Mods = "mods";
     private readonly IFileStore _fileStore;
     
-    private async Task<RedModInfo?> ReadInfoJson(Hash hash, IStreamFactory? streamFactory = null)
+    private async Task<RedModInfo?> ReadInfoJson(Hash hash, CancellationToken cancellationToken)
     {
-        try
-        {
-            await using var stream = await _fileStore.GetFileStream(FileIdentity.XxHash3(hash));
-            return await JsonSerializer.DeserializeAsync<RedModInfo>(stream);
-        }
-        catch (Exception ex)
-        {
-            // TODO: Remove this after we get rid of the old mod code
-            if (streamFactory != null)
-            {
-                await using var streamDirect = await streamFactory.GetStreamAsync();
-                return await JsonSerializer.DeserializeAsync<RedModInfo>(streamDirect);
-            }
-            Logger.LogError(ex, "Failed to read info.json for {Hash}", hash);
-            return null;
-        }
+        await using var stream = await _fileStore.GetFileStream(FileIdentity.XxHash3(hash), cancellationToken);
+        return await JsonSerializer.DeserializeAsync<RedModInfo>(stream, cancellationToken: cancellationToken);
     }
-    
+
     public override async ValueTask<InstallerResult> ExecuteAsync(
         LibraryArchive.ReadOnly libraryArchive,
         LoadoutItemGroup.New loadoutGroup,
@@ -59,17 +44,29 @@ public class RedModInstaller : ALibraryArchiveInstaller
     {
         var tree = LibraryArchiveTreeExtensions.GetTree(libraryArchive);
         var infosList = new List<(KeyedBox<RelativePath, LibraryArchiveTree>  File, RedModInfo InfoJson)>();
-        
+        var archiveName = libraryArchive.AsLibraryFile().FileName.ToString();
+
         foreach (var f in tree.GetFiles())
         {
             if (f.Key().FileName != InfoJson)
                 continue;
 
-            var infoJson = await ReadInfoJson(f.Item.LibraryFile.Value.Hash);
-            if (infoJson != null)
-                infosList.Add((f, infoJson));
+            RedModInfo? infoJson;
+            try
+            {
+                infoJson = await ReadInfoJson(f.Item.LibraryFile.Value.Hash, cancellationToken);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidRedModManifestException(archiveName, f.Item.Path, ex);
+            }
+
+            if (infoJson is null)
+                throw new InvalidRedModManifestException(archiveName, f.Item.Path);
+
+            infosList.Add((f, infoJson));
         }
-        
+
         if (infosList.Count == 0) return new NotSupported(Reason: $"Archive contains no valid redmod files named `{InfoJson}`");
 
         foreach (var (file, infoJson) in infosList.OrderBy(x => x.InfoJson.Name))
@@ -78,21 +75,13 @@ public class RedModInstaller : ALibraryArchiveInstaller
             var modFolder = file.Parent() ?? throw new InvalidOperationException($"`{InfoJson}` at `{file.Item.Path}` has no folder to install the mod from");
             var parentName = modFolder.Segment();
 
-            var foundManifest = false;
-            
             foreach (var childNode in modFolder.GetFiles().OrderBy(f => f.Item.Path))
             {
                 var relativePath = childNode.Item.Path.RelativeTo(modFolder.Item.Path);
                 var joinedPath = Mods.Join(parentName).Join(relativePath);
-                
-                var newFile = childNode.ToLoadoutFile(loadout.Id, loadoutGroup.Id, tx, new GamePath(LocationId.Game, joinedPath));
 
-                if (file.Item.Path == childNode.Item.Path)
-                    foundManifest = true;
+                _ = childNode.ToLoadoutFile(loadout.Id, loadoutGroup.Id, tx, new GamePath(LocationId.Game, joinedPath));
             }
-            
-            if (foundManifest == false)
-                throw new InvalidOperationException("Failed to find the info.json file in the mod archive, this should never happen");
         }
 
         return new Success();

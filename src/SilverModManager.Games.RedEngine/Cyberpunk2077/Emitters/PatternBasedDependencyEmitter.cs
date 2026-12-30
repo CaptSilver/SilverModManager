@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using DynamicData.Kernel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using SilverModManager.Abstractions.Diagnostics;
 using SilverModManager.Abstractions.Diagnostics.Emitters;
 using SilverModManager.Abstractions.Diagnostics.References;
@@ -36,6 +38,7 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
     private readonly HashSet<GamePath> _dependencyFiles;
 
     private readonly IFileStore _fileStore;
+    private readonly ILogger<PatternBasedDependencyEmitter> _logger;
     private readonly GameDomain _gameDomain;
 
     internal record MatchingDependency
@@ -50,9 +53,10 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
     public PatternBasedDependencyEmitter(Pattern[] patterns, IServiceProvider provider)
     {
         _fileStore = provider.GetRequiredService<IFileStore>();
+        _logger = provider.GetService<ILogger<PatternBasedDependencyEmitter>>() ?? NullLogger<PatternBasedDependencyEmitter>.Instance;
         _byExtension = patterns.SelectMany(pattern => pattern.DependantSearchPatterns.Select(searchPattern => (searchPattern.Extension, pattern, searchPattern)))
             .GroupBy(tuple => tuple.Extension, tuple => (tuple.pattern, tuple.searchPattern))
-            .ToDictionary(group => group.Key);;
+            .ToDictionary(group => group.Key);
 
         _dependencies = patterns.Select(pattern => (pattern.DependencyPaths.ToHashSet(), pattern)).ToArray();
         _dependencyFiles = _dependencies.SelectMany(dependency => dependency.Paths).ToHashSet();
@@ -63,6 +67,8 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
 
     public async IAsyncEnumerable<Diagnostic> Diagnose(Loadout.ReadOnly loadout, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // TODO: use a sorted index scan here to speed this up
         
         // All loadout items that are parts of dependency mods
@@ -113,7 +119,7 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
                     // If there is an attached regex, we need to search the file contents
                     if (searchPattern.Regex.HasValue && file.TryGetAsLoadoutFile(out var loadoutFile))
                     {
-                        var (isMatch, matchingSegment, startingLineNumber) = await SearchContents(loadoutFile, searchPattern.Regex.Value);
+                        var (isMatch, matchingSegment, startingLineNumber) = await SearchContents(loadoutFile, searchPattern.Regex.Value, cancellationToken);
                         if (isMatch)
                         {
                             requiredMods.Add(pattern.DependencyName, new MatchingDependency
@@ -151,64 +157,114 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
             }
             else if (installedDependencies.TryGetValue(requiredMod, out var group))
             {
-               // Disabled Dependency Group 
-               var (dependencyPaths, pattern) = group;
-               var parent = row.File.AsLoadoutItem().Parent;
-               
-               // Group that is disabled
-               var disabledGroup = LoadoutItem.FindByLoadout(loadout.Db, loadout).OfTypeLoadoutItemGroup()
-                   .Where(group =>
-                       {
-                           // This will be slow and break if the user has multiple groups that have overlapping dependencies, but it's good enough for now.
-                           var groupPaths = group.Children.OfTypeLoadoutItemWithTargetPath().Select(p => (GamePath)p.TargetPath).ToHashSet();
-                           return dependencyPaths.All(path => groupPaths.Contains(path));
-                       }
-                   ).First();
-               if (row.MatchingSegment.HasValue)
-               {
-                   yield return Diagnostics.CreateDisabledGroupDependencyWithStringSegment(parent.ToReference(loadout), disabledGroup.ToReference(loadout), requiredMod,
-                       new MarkdownFragment(pattern.Explanation), row.File.TargetPath, row.SearchPattern.Path,
-                       row.SearchPattern.Extension, row.MatchingSegment.Value, row.StartingLineNumber
-                   );
-               }
-               else
-               {
-                   yield return Diagnostics.CreateDisabledGroupDependency(parent.ToReference(loadout), disabledGroup.ToReference(loadout), requiredMod,
-                       new MarkdownFragment(pattern.Explanation), row.File.TargetPath, row.SearchPattern.Path,
-                       row.SearchPattern.Extension
-                   );
-                   
-               }
+                // Disabled Dependency Group
+                var (dependencyPaths, pattern) = group;
+                var parent = row.File.AsLoadoutItem().Parent;
+
+                var disabledGroup = FindDisabledDependencyGroup(loadout, dependencyPaths, enabledPaths);
+                if (disabledGroup is { } groupToEnable)
+                {
+                    if (row.MatchingSegment.HasValue)
+                    {
+                        yield return Diagnostics.CreateDisabledGroupDependencyWithStringSegment(parent.ToReference(loadout), groupToEnable.ToReference(loadout), requiredMod,
+                            new MarkdownFragment(pattern.Explanation), row.File.TargetPath, row.SearchPattern.Path,
+                            row.SearchPattern.Extension, row.MatchingSegment.Value, row.StartingLineNumber
+                        );
+                    }
+                    else
+                    {
+                        yield return Diagnostics.CreateDisabledGroupDependency(parent.ToReference(loadout), groupToEnable.ToReference(loadout), requiredMod,
+                            new MarkdownFragment(pattern.Explanation), row.File.TargetPath, row.SearchPattern.Path,
+                            row.SearchPattern.Extension
+                        );
+                    }
+                }
+                else
+                {
+                    yield return CreateMissingDependencyDiagnostic(loadout, requiredMod, row);
+                }
             }
             else
             {
                 // Missing mod
-                var parent = row.File.AsLoadoutItem().Parent;
-                var downloadLink = new NamedLink("Nexus Mods", NexusModsUrlBuilder.GetModUri(_gameDomain, row.Pattern.ModId));
-                if (row.MatchingSegment.HasValue)
-                {
-                    yield return Diagnostics.CreateMissingModWithKnownNexusUriWithStringSegment(
-                        parent.ToReference(loadout), requiredMod, downloadLink, new MarkdownFragment(row.Pattern.Explanation),
-                        row.File.TargetPath, row.SearchPattern.Path, row.SearchPattern.Extension, row.MatchingSegment.Value, row.StartingLineNumber);
-                }
-                else
-                {
-                    yield return Diagnostics.CreateMissingModWithKnownNexusUri(
-                        parent.ToReference(loadout), requiredMod, downloadLink, new MarkdownFragment(row.Pattern.Explanation),
-                        row.File.TargetPath, row.SearchPattern.Path, row.SearchPattern.Extension);
-                    
-                }
+                yield return CreateMissingDependencyDiagnostic(loadout, requiredMod, row);
             }
         }
     }
 
-    public async Task<(bool isMatch, string matchingSegment, int startingLineNumber)> SearchContents(LoadoutFile.ReadOnly file, Regex regex)
+    private Diagnostic CreateMissingDependencyDiagnostic(Loadout.ReadOnly loadout, string requiredMod, MatchingDependency row)
+    {
+        var parent = row.File.AsLoadoutItem().Parent;
+        var downloadLink = new NamedLink("Nexus Mods", NexusModsUrlBuilder.GetModUri(_gameDomain, row.Pattern.ModId));
+        if (row.MatchingSegment.HasValue)
+        {
+            return Diagnostics.CreateMissingModWithKnownNexusUriWithStringSegment(
+                parent.ToReference(loadout), requiredMod, downloadLink, new MarkdownFragment(row.Pattern.Explanation),
+                row.File.TargetPath, row.SearchPattern.Path, row.SearchPattern.Extension, row.MatchingSegment.Value, row.StartingLineNumber);
+        }
+
+        return Diagnostics.CreateMissingModWithKnownNexusUri(
+            parent.ToReference(loadout), requiredMod, downloadLink, new MarkdownFragment(row.Pattern.Explanation),
+            row.File.TargetPath, row.SearchPattern.Path, row.SearchPattern.Extension);
+    }
+
+    private static LoadoutItemGroup.ReadOnly? FindDisabledDependencyGroup(
+        Loadout.ReadOnly loadout,
+        HashSet<GamePath> dependencyPaths,
+        HashSet<GamePath> enabledPaths)
+    {
+        var groups = LoadoutItem.FindByLoadout(loadout.Db, loadout).OfTypeLoadoutItemGroup().ToArray();
+
+        // First look for a single group whose direct children hold every dependency path.
+        var fullMatch = groups
+            .Where(candidate =>
+            {
+                var groupPaths = candidate.Children.OfTypeLoadoutItemWithTargetPath().Select(p => (GamePath)p.TargetPath).ToHashSet();
+                return dependencyPaths.All(path => groupPaths.Contains(path));
+            })
+            .FirstOrDefault();
+        if (fullMatch.IsValid())
+            return fullMatch;
+
+        // When a multi-file dependency is split across groups, fall back to a disabled group holding any of its files,
+        // preferring one that holds a path not already enabled elsewhere.
+        LoadoutItemGroup.ReadOnly? fallbackDisabled = null;
+        foreach (var candidate in groups)
+        {
+            if (candidate.AsLoadoutItem().GetThisAndParents().All(p => p.IsEnabled()))
+                continue;
+
+            var holdsAnyDependencyPath = false;
+            foreach (var child in candidate.Children.OfTypeLoadoutItemWithTargetPath())
+            {
+                var path = (GamePath)child.TargetPath;
+                if (!dependencyPaths.Contains(path))
+                    continue;
+
+                if (!enabledPaths.Contains(path))
+                    return candidate;
+
+                holdsAnyDependencyPath = true;
+            }
+
+            if (holdsAnyDependencyPath && fallbackDisabled is null)
+                fallbackDisabled = candidate;
+        }
+
+        return fallbackDisabled;
+    }
+
+    public async Task<(bool isMatch, string matchingSegment, int startingLineNumber)> SearchContents(
+        LoadoutFile.ReadOnly file,
+        Regex regex,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            await using var stream = await _fileStore.GetFileStream(file.Identity);
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var stream = await _fileStore.GetFileStream(file.Identity, cancellationToken);
             using var reader = new StreamReader(stream, leaveOpen: true);
-            var content = await reader.ReadToEndAsync();
+            var content = await reader.ReadToEndAsync(cancellationToken);
         
             var match = regex.Match(content);
             if (!match.Success)
@@ -228,8 +284,9 @@ public class PatternBasedDependencyEmitter : ILoadoutDiagnosticEmitter
 
             return (true, matchingSegment, startingLineNumber);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is MissingArchiveException or IOException or UnauthorizedAccessException or KeyNotFoundException or InvalidDataException)
         {
+            _logger.LogWarning(ex, "Failed to read file {FileIdentity} while scanning for dependency patterns", file.Identity);
             return (false, "", 0);
         }
     }
