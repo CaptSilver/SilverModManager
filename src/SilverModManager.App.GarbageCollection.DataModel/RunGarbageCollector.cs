@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Loadouts.Deployment;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
 using SilverModManager.App.GarbageCollection.Nx;
+using SilverModManager.App.GarbageCollection.Structs;
 using NexusMods.Hashing.xxHash3;
 using SilverModManager.MnemonicDB.Abstractions;
 using NexusMods.Paths;
@@ -18,6 +19,12 @@ namespace SilverModManager.App.GarbageCollection.DataModel;
 public static class RunGarbageCollector
 {
     private static readonly AsyncFriendlyReaderWriterLock _gcLock = new();
+
+    internal delegate AbsolutePath RepackArchiveDelegate(
+        IProgress<double> progress,
+        List<Hash> toArchive,
+        List<Hash> toRemove,
+        ArchiveReference<NxParsedHeaderState> archive);
 
     /// <summary/>
     /// <param name="logger"></param>
@@ -39,10 +46,27 @@ public static class RunGarbageCollector
         IReadOnlySet<DeploymentBackendId> stagingBackends,
         StagingStoreLookup? storeFor = null,
         IReadOnlyDictionary<DeploymentBackendId, IMountingDeploymentBackend>? mountingBackends = null)
+        => Do(logger, archiveLocations, store, connection, stagingStore, plans, stagingBackends, storeFor, mountingBackends,
+            repackArchive: null, deleteArchive: null);
+
+    internal static void Do(
+        ILogger logger,
+        Span<ConfigurablePath> archiveLocations,
+        IFileStore store,
+        IConnection connection,
+        ILooseStagingStore stagingStore,
+        IDeploymentPlanStore plans,
+        IReadOnlySet<DeploymentBackendId> stagingBackends,
+        StagingStoreLookup? storeFor,
+        IReadOnlyDictionary<DeploymentBackendId, IMountingDeploymentBackend>? mountingBackends,
+        RepackArchiveDelegate? repackArchive,
+        Action<AbsolutePath>? deleteArchive)
     {
         // See 'SAFETY' comment below for explanation of 'gcLock'
         using var gcLock = _gcLock.WriteLock();
         var toUpdateInDataStore = new List<ToUpdateInDataStoreEntry>();
+        var repack = repackArchive ?? DefaultRepack;
+        var delete = deleteArchive ?? DeleteArchive;
 
         logger.LogInformation("Running garbage collector");
         using (store.WriteLock())
@@ -57,26 +81,33 @@ public static class RunGarbageCollector
             // for the rewrite to finish.
             foreach (var identity in pins.Seal())
                 gc.AddReferencedFile(identity);
-            gc.CollectGarbage(new Progress<double>(), (progress, toArchive, toRemove, archive) =>
+            // Reload caches even if repacking or deleting an old archive throws partway through; otherwise the
+            // store index can keep pointing at an already-deleted archive and report collected hashes as present.
+            try
             {
-                logger.LogInformation("Repacking archive {From} files to {To}", toRemove.Count, toArchive.Count);
-                NxRepacker.RepackArchive(progress, toArchive, toRemove, archive, false, out var newArchivePath);
-                toUpdateInDataStore.Add(new ToUpdateInDataStoreEntry(toRemove, archive.FilePath, newArchivePath));
-            });
-            
-            // Note(sewer):
-            // SAFETY: There is a small risk here that we experience a power outage, or crash when deleting these
-            // store paths. In such a case, there may be multiple copies of a file in the store with a given hash.
-            // This is not a problem, since the DataStore will only ever use one of them.
-            // This is accounted for in `ReloadCaches`.
-            foreach (var entry in toUpdateInDataStore)
-            {
-                // Delete original archive. At this point, all hashes in here have been repacked
-                // and are no longer in use.
-                entry.OldFilePath.Delete();
+                gc.CollectGarbage(new Progress<double>(), (progress, toArchive, toRemove, archive) =>
+                {
+                    logger.LogInformation("Repacking archive {From} files to {To}", toRemove.Count, toArchive.Count);
+                    var newArchivePath = repack(progress, toArchive, toRemove, archive);
+                    toUpdateInDataStore.Add(new ToUpdateInDataStoreEntry(toRemove, archive.FilePath, newArchivePath));
+                });
+
+                // Note(sewer):
+                // SAFETY: There is a small risk here that we experience a power outage, or crash when deleting these
+                // store paths. In such a case, there may be multiple copies of a file in the store with a given hash.
+                // This is not a problem, since the DataStore will only ever use one of them.
+                // This is accounted for in `ReloadCaches`.
+                foreach (var entry in toUpdateInDataStore)
+                {
+                    // Delete original archive. At this point, all hashes in here have been repacked
+                    // and are no longer in use.
+                    delete(entry.OldFilePath);
+                }
             }
-        
-            store.ReloadCaches();
+            finally
+            {
+                store.ReloadCaches();
+            }
         }
 
         // Outside the archive lock on purpose: an apply holds the staging store and then reads the
@@ -87,6 +118,18 @@ public static class RunGarbageCollector
         if (swept > 0)
             logger.LogInformation("Removed {Count} unused files from the loose staging store", swept);
     }
+
+    private static AbsolutePath DefaultRepack(
+        IProgress<double> progress,
+        List<Hash> toArchive,
+        List<Hash> toRemove,
+        ArchiveReference<NxParsedHeaderState> archive)
+    {
+        NxRepacker.RepackArchive(progress, toArchive, toRemove, archive, false, out var newArchivePath);
+        return newArchivePath;
+    }
+
+    private static void DeleteArchive(AbsolutePath path) => path.Delete();
 
     private record struct ToUpdateInDataStoreEntry(List<Hash> ToRemove, AbsolutePath OldFilePath, AbsolutePath NewFilePath);
 }
