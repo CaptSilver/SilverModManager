@@ -214,7 +214,7 @@ public sealed class VanillaDumps(IFileStore fileStore, IVouchedRegulations vouch
         string? version;
         try
         {
-            version = Regulation.Version(Regulation.Unpack(ReadBytes(regulation), traits));
+            version = Regulation.Version(Regulation.Unpack(ReadBytes(regulation), traits, allowKraken: false));
         }
         catch (Exception exception) when (exception is RegulationException or AesException or DcxException or KrakenException)
         {

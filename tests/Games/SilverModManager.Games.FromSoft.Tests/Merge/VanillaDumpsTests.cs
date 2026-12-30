@@ -7,6 +7,7 @@ using SilverModManager.Games.FromSoft.Build;
 using SilverModManager.Games.FromSoft.Heal;
 using SilverModManager.Games.FromSoft.Merge;
 using SilverModManager.Games.FromSoft.Tests.Fixtures;
+using SilverModManager.Games.FromSoft.Tests.Formats.Fixtures;
 using NexusMods.Hashing.xxHash3;
 using SilverModManager.Sdk;
 using SilverModManager.Sdk.Games;
@@ -91,6 +92,19 @@ public class VanillaDumpsTests(ITestOutputHelper helper) : AVanillaDumpTest<Vani
         dump.HoldsCopyOf("script/talk/m00.talkesdbnd.dcx").Should().BeTrue();
         dump.HoldsCopyOf("msg/x.msgbnd.dcx").Should().BeTrue();
         dump.HoldsCopyOf("script/talk/m10.talkesdbnd.dcx").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnUnconfirmedDumpWithAKrakenCompressedRegulationIsSkipped()
+    {
+        var krakenRegulation = DcxFixture.KrakenRegulation(
+            [(1, "a.param", Enumerable.Repeat((byte)0xB0, 16).ToArray())],
+            OlderVersion,
+            Formats);
+        await AddDump("KrakDump", krakenRegulation);
+
+        Dumps.Unconfirmed(Connection.Db, GameInstallation)
+            .Should().BeEmpty("unconfirmed dump scans must refuse KRAK before invoking the native Kraken decoder");
     }
 
     [Fact]

@@ -27,6 +27,21 @@ public class RegulationTests
     }
 
     [Fact]
+    public void UnpackWithKrakenDisallowedRefusesKrakAndAcceptsZstdAndDfltRegulations()
+    {
+        var krak = DcxFixture.KrakenRegulation(RegulationFixture.GoldenEntries, RegulationFixture.GoldenVersion, EldenRing);
+        FluentActions.Invoking(() => Regulation.Unpack(krak, EldenRing, allowKraken: false))
+            .Should().Throw<DcxException>().WithMessage("*refusing to decode KRAK*");
+
+        var zstd = RegulationFixture.BuildFromEntries(RegulationFixture.GoldenEntries, RegulationFixture.GoldenVersion, EldenRing);
+        Regulation.Unpack(zstd, EldenRing, allowKraken: false).Should().Equal(Payload());
+
+        var ac6 = SilverModManager.Games.FromSoft.ArmoredCore6.ArmoredCore6Game.Definition.Formats;
+        var dflt = RegulationFixture.BuildFromEntries(RegulationFixture.GoldenEntries, RegulationFixture.GoldenVersion, ac6);
+        Regulation.Unpack(dflt, ac6, allowKraken: false).Should().Equal(Payload());
+    }
+
+    [Fact]
     public void ThePackedFileStartsWithTheIvItWasGiven()
     {
         var iv = Enumerable.Range(1, 16).Select(i => (byte)(i * 3)).ToArray();

@@ -48,8 +48,8 @@ public static class MergeChoices
 {
     /// <summary>
     /// The pins of each path that has any, keyed by the path as the pin spells it (any casing). A pin resolves to the
-    /// contributor whose Nexus mod id equals the pin's, else to the contributor whose group is the pinned one; a pin
-    /// neither finds is stale.
+    /// contributor whose group is the pinned one, else to the contributor whose Nexus mod id equals the pin's (covering
+    /// a reinstall that replaced the group); a pin neither finds is stale.
     /// </summary>
     public static IReadOnlyDictionary<string, PathChoices> For(IDb db, LoadoutId loadout, MergePathIndex index)
     {
@@ -79,13 +79,15 @@ public static class MergeChoices
 
     private static string? Resolve(IDb db, LoadoutMergeChoice.ReadOnly choice, IReadOnlyList<ProviderFile> contributors)
     {
+        var byGroup = contributors.FirstOrDefault(c => c.ModId is { } id && id.Value == choice.WinnerGroupId.Value);
+        if (byGroup.ModName is not null) return byGroup.ModName;
+
         if (LoadoutMergeChoice.WinnerModId.TryGetValue(choice, out var pinnedMod))
         {
             var byMod = contributors.FirstOrDefault(c => c.ModId is { } id && NexusModIdOf(db, LoadoutItemGroupId.From(id.Value)) is { } mod && mod.Value == pinnedMod);
             if (byMod.ModName is not null) return byMod.ModName;
         }
-        var byGroup = contributors.FirstOrDefault(c => c.ModId is { } id && id.Value == choice.WinnerGroupId.Value);
-        return byGroup.ModName;
+        return null;
     }
 
     private static string NameOf(IDb db, LoadoutItemGroupId group)

@@ -39,6 +39,15 @@ public static class Dcx
     /// <summary>Decompresses a DCX container and returns its payload.</summary>
     /// <exception cref="DcxException">The container is malformed, or its method is not one the game ships.</exception>
     public static byte[] Read(ReadOnlySpan<byte> data, FromSoftFormatTraits traits)
+        => Read(data, traits, allowKraken: true);
+
+    /// <summary>
+    /// Decompresses a DCX container and returns its payload. Pass <paramref name="allowKraken"/> as <c>false</c> when
+    /// reading unvetted files so <c>KRAK</c> is refused with <see cref="DcxException"/> before the native
+    /// <see cref="Kraken"/> decoder runs.
+    /// </summary>
+    /// <exception cref="DcxException">The container is malformed, its method is not one the game ships, or <c>KRAK</c> is disallowed.</exception>
+    public static byte[] Read(ReadOnlySpan<byte> data, FromSoftFormatTraits traits, bool allowKraken)
     {
         if (data.Length < MagicDcx.Length || !data[..MagicDcx.Length].SequenceEqual(MagicDcx))
             throw new DcxException("not a DCX container (bad magic)");
@@ -68,6 +77,8 @@ public static class Dcx
         };
         if (!traits.ReadableCompressions.Contains(compression))
             throw new DcxException($"this game does not ship {method} files; the methods it reads are {string.Join(", ", traits.ReadableCompressions)}");
+        if (!allowKraken && compression == DcxCompression.Kraken)
+            throw new DcxException("refusing to decode KRAK on untrusted input");
 
         return compression switch
         {

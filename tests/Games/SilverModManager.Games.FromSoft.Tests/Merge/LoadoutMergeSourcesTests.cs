@@ -174,6 +174,74 @@ public class LoadoutMergeSourcesTests(ITestOutputHelper helper) : AModdedEldenRi
     }
 
     [Fact]
+    public async Task AnUnreadableKeptBaselineFileIsRefusedAsAMergeException()
+    {
+        KeepBaseline(OlderVersion, Regulation(OlderVersion, 0xB0));
+        var baselinePath = (DataRoot / "baselines" / $"regulation-{OlderVersion}.bin").GetFullPath();
+        var (loadout, providers) = await TwoRegulations(OlderVersion, Regulation(OlderVersion, 1), Regulation(OlderVersion, 2));
+
+        File.SetUnixFileMode(baselinePath, UnixFileMode.None);
+        try
+        {
+            var act = () => Sources.Ancestors(loadout, "regulation.bin", providers, MergeSourceMode.Apply);
+
+            act.Should().Throw<MergeException>().Which.Message.Should().Contain(OlderVersion);
+        }
+        finally
+        {
+            File.SetUnixFileMode(baselinePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [Fact]
+    public async Task AMissingKeptBaselineFileAfterListingIsRefusedAsAMergeException()
+    {
+        var folder = TemporaryFileManager.CreateFolder().Path;
+        var primary = folder / $"regulation-{OlderVersion}.bin";
+        File.WriteAllBytes(primary.GetFullPath(), Regulation(OlderVersion, 0xB0));
+        var calls = 0;
+        var baselines = new SilverModManager.Games.FromSoft.Heal.RegulationBaselines(() =>
+        {
+            // FindAll checks primary.FileExists after the first root() call, then reads folder on the second.
+            // Deleting the file on the second call simulates it vanishing between listing and File.ReadAllBytes.
+            if (++calls == 2) File.Delete(primary.GetFullPath());
+            return folder;
+        });
+        var sources = new LoadoutMergeSources(
+            ServiceProvider.GetRequiredService<SilverModManager.Sdk.FileStore.IFileStore>(),
+            baselines,
+            ServiceProvider.GetRequiredService<VanillaDumps>(),
+            ServiceProvider.GetRequiredService<ArchiveVanillas>(),
+            ServiceProvider.GetRequiredService<SilverModManager.Games.FromSoft.Build.InstalledBuilds>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<LoadoutMergeSources>.Instance);
+        var (loadout, providers) = await TwoRegulations(OlderVersion, Regulation(OlderVersion, 1), Regulation(OlderVersion, 2));
+
+        var act = () => sources.Ancestors(loadout, "regulation.bin", providers, MergeSourceMode.Apply);
+
+        act.Should().Throw<MergeException>().Which.Message.Should().Contain(OlderVersion);
+    }
+
+    [Fact]
+    public async Task AnUnreadableBaselinesFolderIsRefusedAsAMergeException()
+    {
+        var folder = DataRoot / "baselines";
+        folder.CreateDirectory();
+        var (loadout, providers) = await TwoRegulations(OlderVersion, Regulation(OlderVersion, 1), Regulation(OlderVersion, 2));
+
+        File.SetUnixFileMode(folder.GetFullPath(), UnixFileMode.None);
+        try
+        {
+            var act = () => Sources.Ancestors(loadout, "regulation.bin", providers, MergeSourceMode.Apply);
+
+            act.Should().Throw<MergeException>().Which.Message.Should().Contain(OlderVersion);
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder.GetFullPath(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public async Task ReportModeReadsTheLiveRegulationAndWritesNothing()
     {
         var (loadout, providers) = await TwoRegulations(GameVersion, Regulation(GameVersion, 1), Regulation(GameVersion, 2));

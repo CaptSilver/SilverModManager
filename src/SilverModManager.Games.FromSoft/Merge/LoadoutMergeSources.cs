@@ -456,13 +456,25 @@ public class LoadoutMergeSources(IFileStore fileStore, RegulationBaselines basel
         {
             throw new MergeException($"version {version} cannot be looked up: {exception.Message}");
         }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new MergeException($"the vanilla regulation kept for version {version} cannot be read: {exception.Message}");
+        }
         if (kept.Count == 0)
         {
             tried.Add($"kept baselines (none of version {version})");
             return null;
         }
 
-        var files = kept.Select(k => (Name: Path.GetFileName(k.GetFullPath()), Bytes: File.ReadAllBytes(k.GetFullPath()))).ToArray();
+        (string Name, byte[] Bytes)[] files;
+        try
+        {
+            files = kept.Select(k => (Name: Path.GetFileName(k.GetFullPath()), Bytes: File.ReadAllBytes(k.GetFullPath()))).ToArray();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new MergeException($"the vanilla regulation kept for version {version} cannot be read: {exception.Message}");
+        }
         var chosen = files[0];
         if (files.Length > 1)
         {
@@ -489,7 +501,7 @@ public class LoadoutMergeSources(IFileStore fileStore, RegulationBaselines basel
         {
             return baselines.Provenance(version)?.Describe() ?? "a kept vanilla regulation";
         }
-        catch (HealException exception)
+        catch (Exception exception) when (exception is HealException or IOException or UnauthorizedAccessException)
         {
             throw new MergeException($"the vanilla regulation kept for version {version} has unreadable provenance: {exception.Message}");
         }

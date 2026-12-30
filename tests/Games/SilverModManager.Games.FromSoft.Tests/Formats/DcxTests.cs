@@ -289,6 +289,20 @@ public class DcxTests
         Dcx.Read(blob, EldenRing).Should().Equal(payload);
     }
 
+    [Fact]
+    public void AKrakContainerIsRefusedBeforeDecodingWhenKrakenIsDisallowed()
+    {
+        var validPayload = KrakenFixture.Payload(1024);
+        var valid = DcxFixture.Container("KRAK", validPayload.Length, KrakenFixture.Stored(validPayload));
+        var corrupt = DcxFixture.Container("KRAK", 4096, "not a kraken stream"u8.ToArray());
+
+        FluentActions.Invoking(() => Dcx.Read(valid, EldenRing, allowKraken: false))
+            .Should().Throw<DcxException>().WithMessage("*refusing to decode KRAK*");
+        FluentActions.Invoking(() => Dcx.Read(corrupt, EldenRing, allowKraken: false))
+            .Should().Throw<DcxException>().WithMessage("*refusing to decode KRAK*")
+            .And.Message.Should().NotContain("could not be decompressed", "the native Kraken decoder must not be called");
+    }
+
     [Theory]
     [InlineData("KRAK")]
     [InlineData("ZSTD")]

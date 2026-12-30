@@ -22,12 +22,20 @@ public static class Regulation
 
     /// <summary>The binder inside <paramref name="blob"/>, decrypted and decompressed.</summary>
     public static byte[] Unpack(ReadOnlySpan<byte> blob, FromSoftFormatTraits traits)
+        => Unpack(blob, traits, allowKraken: true);
+
+    /// <summary>
+    /// The binder inside <paramref name="blob"/>, decrypted and decompressed. Pass <paramref name="allowKraken"/> as
+    /// <c>false</c> when scanning unvetted library archives: shipped regulations use zlib or Zstandard, never Kraken,
+    /// so <c>KRAK</c> is refused with <see cref="DcxException"/> before the native decoder runs.
+    /// </summary>
+    public static byte[] Unpack(ReadOnlySpan<byte> blob, FromSoftFormatTraits traits, bool allowKraken)
     {
         RequireRegulation(traits);
         if (blob.Length < IvSize)
             throw new RegulationException($"A regulation is at least {IvSize} bytes (its IV); got {blob.Length}");
         var dcx = AesCbc.DecryptCbc(traits.RegulationKey.AsSpan(), blob[..IvSize], blob[IvSize..]);
-        return Dcx.Read(dcx, traits);
+        return Dcx.Read(dcx, traits, allowKraken);
     }
 
     /// <summary>The binder members inside <paramref name="blob"/>.</summary>

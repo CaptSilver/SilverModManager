@@ -72,7 +72,7 @@ public sealed class ArchiveVanillas(IFileStore fileStore)
         {
             try
             {
-                return Regulation.Version(Regulation.Unpack(Read(k.Identity), traits));
+                return Regulation.Version(Regulation.Unpack(Read(k.Identity), traits, allowKraken: false));
             }
             catch (Exception exception) when (exception is RegulationException or AesException or DcxException or KrakenException)
             {

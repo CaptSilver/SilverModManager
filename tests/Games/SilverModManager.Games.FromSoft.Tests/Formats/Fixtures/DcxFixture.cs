@@ -19,4 +19,16 @@ public static class DcxFixture
         body.CopyTo(blob, Dcx.HeaderSize);
         return blob;
     }
+
+    /// <summary>An AES-encrypted regulation wrapping a valid stored <c>KRAK</c> DCX container.</summary>
+    public static byte[] KrakenRegulation(IReadOnlyList<(int Id, string Name, byte[] Data)> entries, string version, FromSoftFormatTraits traits)
+    {
+        var payload = RegulationFixture.Payload(entries, version);
+        var dcx = Container("KRAK", payload.Length, KrakenFixture.Stored(payload));
+        var padded = new byte[dcx.Length + (-dcx.Length & (AesCbc.BlockSize - 1)) + AesCbc.BlockSize];
+        dcx.CopyTo(padded, 0);
+        padded.AsSpan(^AesCbc.BlockSize..).Fill(AesCbc.BlockSize);
+        var cipher = AesCbc.EncryptCbc(traits.RegulationKey.AsSpan(), RegulationFixture.ZeroIv, padded);
+        return [..RegulationFixture.ZeroIv, ..cipher];
+    }
 }

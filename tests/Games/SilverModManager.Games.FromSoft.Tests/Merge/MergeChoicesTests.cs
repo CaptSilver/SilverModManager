@@ -71,6 +71,26 @@ public class MergeChoicesTests(ITestOutputHelper helper) : AVanillaDumpTest<Merg
     }
 
     [Fact]
+    public async Task For_PrefersTheExactPinnedGroupOverAHigherPriorityGroupOfTheSameNexusMod()
+    {
+        var loadout = await CreateLoadout();
+        var lower = await InstallPackage(loadout.LoadoutId, "Alpha v1", (Msg, Msgbnd("v1 text", 11)));
+        var higher = await InstallPackage(loadout.LoadoutId, "Alpha v2", (Msg, Msgbnd("v2 text", 12)));
+        await LinkToNexusMod(lower, 777, fileId: 1);
+        await LinkToNexusMod(higher, 777, fileId: 2);
+
+        var index = IndexOf(loadout);
+        index.Lookup(Msg)!.Contributors.Select(c => c.ModName).Should().Equal(higher.AsLoadoutItem().Name, lower.AsLoadoutItem().Name);
+
+        await Pin(loadout, Msg, "fmg:1/10", lower.LoadoutItemGroupId, modId: 777);
+
+        var choices = MergeChoices.For(Connection.Db, loadout.LoadoutId, index);
+
+        choices[Msg].Winner("fmg:1/10").Should().Be(lower.AsLoadoutItem().Name);
+        choices[Msg].Stale.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task For_MarksAPinOnANonContributorStale()
     {
         var loadout = await CreateLoadout();
@@ -87,10 +107,10 @@ public class MergeChoicesTests(ITestOutputHelper helper) : AVanillaDumpTest<Merg
         path.Stale.Should().ContainSingle().Which.Should().Be(("fmg:1/10", $"{gamma.AsLoadoutItem().Name} no longer provides {Msg}"));
     }
 
-    private async Task LinkToNexusMod(LoadoutItemGroup.ReadOnly group, uint modId)
+    private async Task LinkToNexusMod(LoadoutItemGroup.ReadOnly group, uint modId, uint fileId = 1)
     {
         using var tx = Connection.BeginTransaction();
-        var item = ShareableMods.AddNexusItem(tx, "Alpha", NexusModsGameId.From(1704), GameDomain.From("eldenring"), modId, fileId: 1);
+        var item = ShareableMods.AddNexusItem(tx, group.AsLoadoutItem().Name, NexusModsGameId.From(1704), GameDomain.From("eldenring"), modId, fileId: fileId);
         var result = await tx.Commit();
 
         using var relink = Connection.BeginTransaction();

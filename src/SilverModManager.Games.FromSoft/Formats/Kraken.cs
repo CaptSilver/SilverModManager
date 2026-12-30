@@ -12,10 +12,14 @@ public class KrakenException(string message) : Exception(message);
 /// </summary>
 /// <remarks>
 /// Trust boundary: upstream ooz says of itself "not fuzz safe, so please trust the input", and the decoder runs
-/// in this process. Kraken is therefore decoded only from the game's own archives and from files of mods the
-/// user has installed and named in a merge declaration. A mod the user installs already runs native code
-/// through the mod loader, so this is trust they have extended anyway. Nothing scans arbitrary archives with it.
-/// If that boundary ever widens, decoding belongs in a short-lived helper process; this is the one entry point to move.
+/// in this process. Kraken is therefore decoded only from the game's own archives, from vouched or validated vanilla
+/// dumps, from files of mods the user has installed into a loadout, and from a regulation file the user explicitly
+/// imports. A mod the user installs already runs native code through the mod loader, so this is trust they have
+/// extended anyway. Library-archive regulation scans (<see cref="Merge.ArchiveVanillas"/> and
+/// <see cref="Merge.VanillaDumps"/>) call <see cref="Regulation.Unpack(ReadOnlySpan{byte}, FromSoftFormatTraits, bool)"/>
+/// with <c>allowKraken: false</c>, refusing <c>KRAK</c> before this decoder runs (shipped regulations use zlib or
+/// Zstandard, never Kraken). If that boundary ever widens, decoding belongs in a short-lived helper process; this is
+/// the one entry point to move.
 /// </remarks>
 public static class Kraken
 {
