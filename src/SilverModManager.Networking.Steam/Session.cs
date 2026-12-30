@@ -24,9 +24,9 @@ namespace SilverModManager.Networking.Steam;
 /// </summary>
 public class Session : ISteamSession
 {
-    private bool _isConnected = false;
+    private volatile bool _isConnected;
     private volatile bool _isLoggedOn;
-    private volatile ExceptionDispatchInfo? _loginFailure;
+    private ExceptionDispatchInfo? _loginFailure;
 
     internal readonly ILogger<Session> _logger;
     private readonly IAuthInterventionHandler _handler;
@@ -63,6 +63,7 @@ public class Session : ISteamSession
     private readonly Client _cdnClient;
 
     private readonly CallbackManager _callbacks;
+    private readonly ISteamConnection _connection;
     private readonly IAuthStorage _authStorage;
     private readonly CDNPool _cdnPool;
 
@@ -70,7 +71,37 @@ public class Session : ISteamSession
     private ConcurrentDictionary<(AppId, DepotId, ManifestId, string Branch), ulong> _manifestRequestCodes = new();
     internal readonly ResiliencePipeline _pipeline;
 
+    /// <summary>
+    /// The transport calls <see cref="ConnectedAsync"/> makes on SteamKit, split out so the connect/reconnect loop
+    /// can be exercised without opening a live socket to Steam.
+    /// </summary>
+    internal interface ISteamConnection
+    {
+        bool IsConnected { get; }
+        void Connect();
+        void Disconnect();
+        void DrainCallbacks();
+        Task RunWaitCallbackAsync(CancellationToken cancellationToken);
+    }
+
+    private sealed class SteamKitConnection(SteamClient client, CallbackManager callbacks) : ISteamConnection
+    {
+        public bool IsConnected => client.IsConnected;
+        public void Connect() => client.Connect();
+        public void Disconnect() => client.Disconnect();
+        public void DrainCallbacks()
+        {
+            while (client.GetCallback() is not null) { }
+        }
+        public Task RunWaitCallbackAsync(CancellationToken cancellationToken) => callbacks.RunWaitCallbackAsync(cancellationToken);
+    }
+
     public Session(ILogger<Session> logger, IAuthInterventionHandler handler, IAuthStorage storage)
+        : this(logger, handler, storage, connection: null)
+    {
+    }
+
+    internal Session(ILogger<Session> logger, IAuthInterventionHandler handler, IAuthStorage storage, ISteamConnection? connection)
     {
         _logger = logger;
         _handler = handler;
@@ -91,10 +122,11 @@ public class Session : ISteamSession
         // Some parts of this interface use callbacks instead of more natural async methods. So we need to register
         // those callbacks here.
         _callbacks = new CallbackManager(_steamClient);
+        _connection = connection ?? new SteamKitConnection(_steamClient, _callbacks);
         _callbacks.Subscribe(WrapAsync<SteamClient.ConnectedCallback>(ConnectedCallback));
-        _callbacks.Subscribe(WrapAsync<SteamClient.DisconnectedCallback>(DisconnectedCallback));
-        // Not wrapped in Task.Run: the waiter in ConnectedAsync returns from RunWaitCallbackAsync as soon as this
-        // handler returns, and it has to find the logon result already stored.
+        // Not wrapped in Task.Run: the waiter in ConnectedAsync returns from RunWaitCallbackAsync as soon as these
+        // handlers return, and it has to find the logon or disconnect outcome already stored.
+        _callbacks.Subscribe<SteamClient.DisconnectedCallback>(callback => HandleDisconnect(callback.UserInitiated));
         _callbacks.Subscribe<SteamUser.LoggedOnCallback>(callback => HandleLogon(callback.Result, callback.ExtendedResult));
         _callbacks.Subscribe(WrapAsync<SteamApps.LicenseListCallback>(LicenseListCallback));
 
@@ -126,7 +158,7 @@ public class Session : ISteamSession
     
     internal bool IsLoggedOn => _isLoggedOn;
 
-    internal Exception? LoginFailure => _loginFailure?.SourceException;
+    internal Exception? LoginFailure => Volatile.Read(ref _loginFailure)?.SourceException;
 
     /// <summary>
     /// Records the outcome of a logon. Runs inline on the callback pump and does no awaiting, so the result is
@@ -137,6 +169,7 @@ public class Session : ISteamSession
         var rejection = LogonRejection.For(result);
         if (rejection is null)
         {
+            _isConnected = true;
             _isLoggedOn = true;
             _logger.LogInformation("Logged on to Steam network.");
             return;
@@ -145,15 +178,34 @@ public class Session : ISteamSession
         // Without this the waiter in ConnectedAsync would spin until some unrelated callback arrived, and a
         // rejected token used to be reported as a success. Hand the failure over and disconnect so it wakes up.
         _logger.LogWarning("Steam rejected the logon: {Result} ({ExtendedResult})", result, extendedResult);
-        _loginFailure = ExceptionDispatchInfo.Capture(rejection);
+        Volatile.Write(ref _loginFailure, ExceptionDispatchInfo.Capture(rejection));
         _isLoggedOn = false;
         _isConnected = false;
-        _steamClient.Disconnect();
+        _connection.Disconnect();
     }
 
-    private async Task DisconnectedCallback(SteamClient.DisconnectedCallback callback)
+    /// <summary>
+    /// Records a disconnect from Steam. Runs inline on the callback pump so the waiter in
+    /// <see cref="ConnectedAsync"/> sees the cleared state and any connect failure before its next wait.
+    /// </summary>
+    internal void HandleDisconnect(bool userInitiated = false)
     {
+        var wasLoggedOn = _isLoggedOn;
+        _isLoggedOn = false;
+        _isConnected = false;
         _logger.LogInformation("Disconnected from Steam network.");
+
+        if (!wasLoggedOn)
+        {
+            // Keep an earlier login failure (e.g. rejected token or unavailable keyring) that triggered this disconnect.
+            var reason = userInitiated
+                ? "Disconnected from Steam before sign-in completed."
+                : "Could not reach Steam. Try again in a moment.";
+            Interlocked.CompareExchange(
+                ref _loginFailure,
+                ExceptionDispatchInfo.Capture(new SteamLoginException(reason)),
+                null);
+        }
     }
     
     private async Task ConnectedCallback(SteamClient.ConnectedCallback callback)
@@ -169,9 +221,9 @@ public class Session : ISteamSession
             // waiting forever. Hand it over instead; disconnecting delivers a callback so the waiter wakes up and
             // sees it, and the next ConnectedAsync starts a fresh connection.
             _logger.LogWarning(ex, "Steam login failed");
-            _loginFailure = ExceptionDispatchInfo.Capture(ex);
+            Volatile.Write(ref _loginFailure, ExceptionDispatchInfo.Capture(ex));
             _isConnected = false;
-            _steamClient.Disconnect();
+            _connection.Disconnect();
         }
     }
 
@@ -241,11 +293,11 @@ public class Session : ISteamSession
     /// <inheritdoc />
     public void LogOff()
     {
-        if (!_isLoggedOn && !_isConnected) return;
+        if (!_isLoggedOn && !_isConnected && !_connection.IsConnected) return;
         _logger.LogInformation("Logging off Steam: the stored login was forgotten.");
         _isLoggedOn = false;
         _isConnected = false;
-        _steamClient.Disconnect();
+        _connection.Disconnect();
     }
 
     /// <summary>
@@ -290,24 +342,31 @@ public class Session : ISteamSession
     /// </summary>
     private async Task ConnectedAsync(CancellationToken cancellationToken)
     {
-        if (!_isConnected)
+        if (!_isConnected || !_connection.IsConnected)
         {
-            _loginFailure = null;
-            _steamClient.Connect();
+            cancellationToken.ThrowIfCancellationRequested();
+            // Callbacks only pump while ConnectedAsync is waiting, so an idle drop leaves stale flags and an
+            // unconsumed DisconnectedCallback behind. Clear both before reconnecting so the old disconnect does
+            // not fail the fresh attempt.
+            _isLoggedOn = false;
+            _isConnected = false;
+            Volatile.Write(ref _loginFailure, null);
+            _connection.DrainCallbacks();
+            _connection.Connect();
         }
         
         while (!_isLoggedOn)
         {
-            _loginFailure?.Throw();
-            await _callbacks.RunWaitCallbackAsync(cancellationToken);
+            Volatile.Read(ref _loginFailure)?.Throw();
+            await _connection.RunWaitCallbackAsync(cancellationToken);
         }
     }
 
-    public async Task<ulong> GetManifestRequestCodeAsync(AppId appId, DepotId depotId, ManifestId manifestId, string branch)
+    public async Task<ulong> GetManifestRequestCodeAsync(AppId appId, DepotId depotId, ManifestId manifestId, string branch, CancellationToken cancellationToken = default)
     {
         if (_manifestRequestCodes.TryGetValue((appId, depotId, manifestId, branch), out var found))
             return found;
-        await ConnectedAsync(CancellationToken.None);
+        await ConnectedAsync(cancellationToken);
         
         var requestCodeResult = await _steamContent.GetManifestRequestCode(depotId.Value, appId.Value, manifestId.Value, branch);
         if (requestCodeResult == 0)
@@ -325,13 +384,13 @@ public class Session : ISteamSession
     /// <summary>
     /// Get a depot decryption key for a given depot.
     /// </summary>
-    public async Task<byte[]> GetDepotKey(AppId appId, DepotId depotId)
+    public async Task<byte[]> GetDepotKey(AppId appId, DepotId depotId, CancellationToken cancellationToken = default)
     {
         // Try to get the cached key first
         
         if (_depotKeys.TryGetValue((appId, depotId), out var keyBytes))
             return keyBytes;
-        await ConnectedAsync(CancellationToken.None);
+        await ConnectedAsync(cancellationToken);
         
         var key = await _steamApps.GetDepotDecryptionKey(depotId.Value, appId.Value);
         if (key.Result != EResult.OK)
