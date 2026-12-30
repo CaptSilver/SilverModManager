@@ -113,6 +113,12 @@ public sealed partial class InstallModlistJob
         foreach (var conflict in conflicts)
             Logger.LogInformation("The update of '{List}' left {Conflict} as the user had it; the new version of the list puts it elsewhere", check.List.Name, conflict);
 
+        foreach (var priorSkip in _priorSkipIds)
+        {
+            if (WabbajackSkippedFile.Load(db, priorSkip).IsValid())
+                tx.Delete(priorSkip, recursive: false);
+        }
+
         tx.Add(modlistGroup.Value, WabbajackModlistLoadoutGroup.InstalledAt, DateTimeOffset.UtcNow);
         // A list the user switched off before the update stays off; the note has done its work either way.
         var finished = WabbajackModlistLoadoutGroup.Load(db, modlistGroup.Value);
@@ -120,7 +126,7 @@ public sealed partial class InstallModlistJob
         if (WabbajackModlistLoadoutGroup.WasDisabledByUser.TryGetValue(finished, out var note))
             tx.Retract(modlistGroup.Value, WabbajackModlistLoadoutGroup.WasDisabledByUser, note);
         // A kept original is on disk and the game loads it, and a tool folder never held the file, so only rows for content that is missing keep the list off.
-        if (!userSwitchedItOff && !WabbajackSkippedFile.SkipsThatKeepTheListOff(db, modlistGroup).Any() && LoadoutItem.Load(db, modlistGroup).IsDisabled)
+        if (!userSwitchedItOff && !WabbajackSkippedFile.SkipsThatKeepTheListOff(db, modlistGroup).Any(row => !_priorSkipIds.Contains(row.Id)) && LoadoutItem.Load(db, modlistGroup).IsDisabled)
             tx.Retract(modlistGroup.Value, LoadoutItem.Disabled, Null.Instance);
 
         await tx.Commit();

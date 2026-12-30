@@ -152,7 +152,7 @@ public sealed class WabbajackCollectionUpdate : ICollectionUpdate
         row.Archive.Name,
         Size.FromLong(row.Archive.Size),
         WabbajackArchiveRow.SourceOf(row),
-        NeedsBrowser: row.State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual);
+        NeedsBrowser: row.State.WaitsForUser());
 
     public async Task<bool> IsDownloaded(CancellationToken ct)
         => await _updater.IsDownloaded(await NewFile(null, ct), LoadoutOf(), ct);

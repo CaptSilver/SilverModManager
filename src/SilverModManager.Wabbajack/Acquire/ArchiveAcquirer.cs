@@ -406,7 +406,7 @@ public sealed class ArchiveAcquirer(
             for (var i = 0; i < _rows.Length; i++)
             {
                 var row = _rows[i];
-                if (row.State is not (ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported)) continue;
+                if (!row.SendsToPage) continue;
                 // A copy without the bytes the list copies out of it is not held: the row keeps waiting for a fresh copy.
                 if (!_check.TryFindHeld(db, locator, row.Archive.XxHash64, out var held)) continue;
                 // A Browser row is one the library lacked when the plan was built and the run sent the user to fetch,

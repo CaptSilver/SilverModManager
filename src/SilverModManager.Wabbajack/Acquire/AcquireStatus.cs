@@ -24,14 +24,14 @@ public sealed record AcquireStatus(
 /// <summary>Which rows of a plan are in which state, grouped the way the command line reports them.</summary>
 /// <param name="Have">Archives the library holds, and game files that match.</param>
 /// <param name="Automatic">Archives a run downloads without the user.</param>
-/// <param name="Browser">Nexus Mods files the user fetches in the browser.</param>
+/// <param name="Browser">Files the user fetches or signs in for in the browser.</param>
 /// <param name="Manual">Archives the user has to get by hand, including sources the app cannot fetch and game files that differ.</param>
 public readonly record struct PlanCounts(int Have, int Automatic, int Browser, int Manual)
 {
     public static PlanCounts Of(ArchivePlan plan) => new(
         plan.Rows.Count(row => row.State is ArchiveState.Have or ArchiveState.GameFile),
         plan.Rows.Count(row => row.State == ArchiveState.Automatic),
-        plan.Rows.Count(row => row.State == ArchiveState.Browser),
+        plan.Rows.Count(row => row.State is ArchiveState.Browser or ArchiveState.SignIn),
         plan.Rows.Count(row => row.State is ArchiveState.Manual or ArchiveState.Unsupported or ArchiveState.GameFileVersion));
 
     public int Total => Have + Automatic + Browser + Manual;

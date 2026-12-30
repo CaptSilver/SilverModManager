@@ -60,7 +60,7 @@ public sealed record ArchivePlanRow(ArchiveEntry Archive, ArchiveState State, st
     public bool HoldsIncompleteCopy => State != ArchiveState.Have && Library is not null;
 
     /// <summary>The row waits for the user to fetch the archive from a page: a browser, sign-in, manual or unsupported source.</summary>
-    public bool SendsToPage => State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported;
+    public bool SendsToPage => State.SendsToPage();
 
     /// <summary>
     /// The page is a web address. A list is someone else's data, so a page with any other scheme (a local file, an

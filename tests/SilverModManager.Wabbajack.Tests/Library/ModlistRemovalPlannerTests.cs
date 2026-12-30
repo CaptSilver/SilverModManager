@@ -114,8 +114,47 @@ public class ModlistRemovalPlannerTests(ITestOutputHelper helper) : InstallTestB
         plan.OwnedArchives.Should().Contain(LibraryItemId.From(file));
     }
 
+    [Fact]
+    public async Task RemoveFromLibraryKeepsAnArchiveClaimedByAnotherListAfterPlanning()
+    {
+        var archive = await AddZip("a.zip", new() { ["f.bin"] = Bytes });
+        var (_, modlistA, _, file) = await InstalledList("List A", archive);
+        var plan = Planner.Plan(LibraryFileId.From(modlistA.Id));
+        plan.OwnedArchives.Should().Contain(LibraryItemId.From(file));
+
+        // Another modlist naming the same archive enters the library while the confirmation dialog is open.
+        var listB = new ListBuilder();
+        listB.Archives.Add(archive);
+        listB.Directives.Add(listB.Member("mods/A/f.bin", archive, "f.bin", Bytes));
+        listB.Directives.Add(listB.Inline("profiles/Default/modlist.txt", "+A\n"));
+        await AddModlist(listB.ToList("List B"), listB.Blobs);
+
+        await Planner.RemoveFromLibrary(plan, deleteArchives: true);
+
+        LibraryItem.Load(Connection.Db, file).IsValid().Should().BeTrue("another list started referencing the archive after Plan ran");
+        LibraryItem.Load(Connection.Db, modlistA.Id).IsValid().Should().BeFalse("the removed modlist file itself is deleted");
+    }
+
+    [Fact]
+    public async Task RemoveFromLibraryKeepsAnArchiveLinkedByAUserModAfterPlanning()
+    {
+        var archive = await AddZip("a.zip", new() { ["f.bin"] = Bytes });
+        var (loadout, modlist, _, file) = await InstalledList("Test list", archive);
+        var plan = Planner.Plan(LibraryFileId.From(modlist.Id));
+        plan.OwnedArchives.Should().Contain(LibraryItemId.From(file));
+
+        // A user mod links the archive while the confirmation dialog is open.
+        var userGroup = await InstallByUser(loadout, file);
+
+        await Planner.RemoveFromLibrary(plan, deleteArchives: true);
+
+        LibraryItem.Load(Connection.Db, file).IsValid().Should().BeTrue("a user mod linked the archive after Plan ran");
+        LoadoutItemGroup.Load(Connection.Db, userGroup).IsValid().Should().BeTrue("the user mod group stays intact");
+        LibraryItem.Load(Connection.Db, modlist.Id).IsValid().Should().BeFalse("the removed modlist file itself is deleted");
+    }
+
     /// <summary>A mod the user installed from the archive into the loadout, outside any collection.</summary>
-    private async Task InstallByUser(Loadout.ReadOnly loadout, EntityId file)
+    private async Task<EntityId> InstallByUser(Loadout.ReadOnly loadout, EntityId file)
     {
         using var tx = Connection.BeginTransaction();
         var group = new LoadoutItemGroup.New(tx, out var id)
@@ -124,6 +163,7 @@ public class ModlistRemovalPlannerTests(ITestOutputHelper helper) : InstallTestB
             LoadoutItem = new LoadoutItem.New(tx, id) { Name = "a.zip", LoadoutId = loadout.LoadoutId },
         };
         _ = new LibraryLinkedLoadoutItem.New(tx, id) { LoadoutItemGroup = group, LibraryItemId = LibraryItem.Load(Connection.Db, file) };
-        await tx.Commit();
+        var result = await tx.Commit();
+        return result[id];
     }
 }

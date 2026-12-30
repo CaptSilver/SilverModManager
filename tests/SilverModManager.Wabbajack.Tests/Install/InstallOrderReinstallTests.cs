@@ -118,12 +118,13 @@ public class InstallOrderReinstallTests(ITestOutputHelper helper) : InstallTestB
     }
 
     [Fact]
-    public async Task ResumingAFinishedListRetractsInstalledAtBeforeTheRunSoAnInterruptedResumeReadsUnfinished()
+    public async Task ResumingAListWithSkipsKeepsItsSkipRowsWhenInterruptedSoItStillReadsUnfinished()
     {
         var loadout = await CreateLoadout();
         var modlist = await AddList();
         var (_, first) = await Install(loadout, modlist, SkippingMissing);
         WabbajackModlistLoadoutGroup.Load(Connection.Db, first.Id).Contains(WabbajackModlistLoadoutGroup.InstalledAt).Should().BeTrue();
+        WabbajackSkippedFile.SkipsThatKeepTheListOff(Connection.Db, first.Id).Should().ContainSingle(s => s.Kind == SkipKind.MissingArchive);
 
         // The job is built here, rather than through Create, so that the subscription exists before it starts: a small
         // list can finish before Create returns. Cancelling as the resume enters its resolve phase interrupts it after
@@ -137,7 +138,8 @@ public class InstallOrderReinstallTests(ITestOutputHelper helper) : InstallTestB
         var interrupted = await Record.ExceptionAsync(async () => await monitor.Begin<InstallModlistJob, WabbajackModlistLoadoutGroup.ReadOnly>(job));
 
         interrupted.Should().BeAssignableTo<OperationCanceledException>();
-        WabbajackModlistLoadoutGroup.Load(Connection.Db, first.Id).Contains(WabbajackModlistLoadoutGroup.InstalledAt).Should().BeFalse("a resume is an unfinished install until it ends");
+        WabbajackSkippedFile.SkipsThatKeepTheListOff(Connection.Db, first.Id).Should().ContainSingle(s => s.Kind == SkipKind.MissingArchive, "skip rows are kept until the rerun finishes, so an interrupted resume still reads as incomplete");
+        WabbajackModlistLoadoutGroup.Load(Connection.Db, first.Id).Contains(WabbajackModlistLoadoutGroup.InstalledAt).Should().BeTrue("InstalledAt is preserved until the rerun finishes");
     }
 
     private LoadoutItemGroupId GroupId(WabbajackModlistLoadoutGroup.ReadOnly group, string name) =>

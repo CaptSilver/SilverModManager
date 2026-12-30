@@ -65,6 +65,12 @@ public sealed class ModlistRemovalPlanner(IServiceProvider provider)
             updating.Add(group.AsCollectionGroup().AsLoadoutItemGroup().AsLoadoutItem().Loadout.Name);
         }
 
+        var (owned, ownedSize, kept) = ClassifyArchives(db, modlist);
+        return new ModlistRemovalPlan(modlist, name, groups, loadouts, updating, owned, ownedSize, kept);
+    }
+
+    private static (List<LibraryItemId> Owned, Size OwnedSize, List<KeptArchive> Kept) ClassifyArchives(IDb db, LibraryFileId modlist)
+    {
         var owned = new List<LibraryItemId>();
         var ownedSize = Size.Zero;
         var kept = new List<KeptArchive>();
@@ -89,8 +95,7 @@ public sealed class ModlistRemovalPlanner(IServiceProvider provider)
                 }
             }
         }
-
-        return new ModlistRemovalPlan(modlist, name, groups, loadouts, updating, owned, ownedSize, kept);
+        return (owned, ownedSize, kept);
     }
 
     /// <summary>
@@ -155,9 +160,18 @@ public sealed class ModlistRemovalPlanner(IServiceProvider provider)
         EnsureNoUnfinishedUpdates(plan);
         var library = provider.GetRequiredService<ILibraryService>();
         var db = _connection.Db;
-        if (deleteArchives)
+        if (deleteArchives && plan.OwnedArchives.Count > 0)
         {
-            var archives = plan.OwnedArchives.Select(id => LibraryItem.Load(db, id.Value)).Where(item => item.IsValid()).ToArray();
+            // Re-evaluate ownership against the current db so archives claimed by another list or a loadout while
+            // a confirmation dialog was open are kept; intersecting with the plan avoids deleting unconfirmed items.
+            var (stillOwned, _, _) = ClassifyArchives(db, plan.Modlist);
+            var stillOwnedSet = stillOwned.ToHashSet();
+            var archives = plan.OwnedArchives
+                .Where(stillOwnedSet.Contains)
+                .Distinct()
+                .Select(id => LibraryItem.Load(db, id.Value))
+                .Where(item => item.IsValid())
+                .ToArray();
             if (archives.Length > 0) await library.RemoveLibraryItems(archives);
         }
 

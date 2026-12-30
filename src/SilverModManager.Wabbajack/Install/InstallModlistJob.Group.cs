@@ -85,9 +85,11 @@ public sealed partial class InstallModlistJob
     private static bool IsMidUpdate(WabbajackModlistLoadoutGroup.ReadOnly group) => ModlistInstallRuns.IsMidUpdate(group);
 
     /// <summary>
-    /// The group of this list in this loadout, created disabled on the first run. Rows of an earlier run's skips are
-    /// cleared. When this run updates the group, the restore point and the switch to this list are written first, so
-    /// the group reads as mid-update from the first moment and Apply is refused until the update ends.
+    /// The group of this list in this loadout, created disabled on the first run. When this run updates the group, the
+    /// restore point, the switch to this list and the clearing of old skip rows are written first, so the group reads as
+    /// mid-update from the first moment and Apply is refused until the update ends. A plain rerun leaves earlier skip rows
+    /// and <see cref="WabbajackModlistLoadoutGroup.InstalledAt"/> intact until <see cref="Order"/> commits, so a cancelled
+    /// or failed rerun keeps its notes and finished state.
     /// </summary>
     private async Task<(LoadoutItemGroupId Group, AbsolutePath Extras)> EnsureGroup(Checked check, WabbajackModlistLoadoutGroup.ReadOnly? existing, CancellationToken cancellationToken)
     {
@@ -116,23 +118,26 @@ public sealed partial class InstallModlistJob
 
             foreach (var skipped in skips)
             {
-                // The note is deleted with the other rows, so the directive it is about has to run again to write it.
+                // The note will be replaced by this run, so the directive it is about has to run again to write it.
                 if (skipped.Kind == SkipKind.KeptOriginal) _keptOriginals.Add(skipped.To);
                 _earlierSkips.Add(skipped.To);
-                tx.Delete(skipped.Id, recursive: false);
+                if (_updateMode) tx.Delete(skipped.Id, recursive: false);
+                else _priorSkipIds.Add(skipped.Id);
             }
             _groupWasInstalled = found.InstalledAt is { HasValue: true };
-            // A resume is an unfinished install again until it ends; with InstalledAt left in place it would read as
-            // installed from the moment its skip rows are gone.
-            if (found.InstalledAt is { HasValue: true } finishedAt)
+            // An update retracts InstalledAt with its switch so IsMidUpdate is true from the first moment; a plain
+            // rerun leaves InstalledAt and earlier skip rows untouched until Order commits, so cancelling or failing
+            // mid-rerun loses neither KeptOriginal notes nor the fact that the group had finished installing.
+            if (_updateMode && found.InstalledAt is { HasValue: true } finishedAt)
                 tx.Retract(found.Id, WabbajackModlistLoadoutGroup.InstalledAt, finishedAt.Value);
             // A group made before folders carried the group id keeps the folder its tools were registered from.
             var folder = found.ExtrasFolder is { HasValue: true } recorded && recorded.Value.Length > 0
                 ? FileSystem.Shared.FromUnsanitizedFullPath(recorded.Value)
                 : Paths.ExtrasFor(check.List.Name, found.Id);
             folder.CreateDirectory();
-            tx.Add(found.Id, WabbajackModlistLoadoutGroup.ExtrasFolder, folder.ToString());
-            await tx.Commit();
+            if (!found.ExtrasFolder.HasValue || found.ExtrasFolder.Value != folder.ToString())
+                tx.Add(found.Id, WabbajackModlistLoadoutGroup.ExtrasFolder, folder.ToString());
+            if (!tx.IsEmpty) await tx.Commit();
             return (found.AsCollectionGroup().AsLoadoutItemGroup().LoadoutItemGroupId, folder);
         }
 

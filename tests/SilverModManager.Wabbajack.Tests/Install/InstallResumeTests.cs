@@ -1,4 +1,7 @@
+using System.Reactive.Linq;
 using DynamicData;
+using Microsoft.Extensions.DependencyInjection;
+using SilverModManager.Sdk.Jobs;
 using SilverModManager.Sdk.Loadouts.Install;
 using FluentAssertions;
 using NexusMods.Hashing.xxHash3;
@@ -411,5 +414,40 @@ public class InstallResumeTests(ITestOutputHelper helper) : InstallTestBase<Inst
 
         seen["A"].Should().Match<ModInstallRowState>(s => s.State == ModInstallState.Installed && s.Written == s.Total && s.Total == 3);
         seen["B"].Should().Match<ModInstallRowState>(s => s.State == ModInstallState.Installing && s.Written == 3 && s.Total == 5);
+    }
+
+    [Fact]
+    public async Task AnInterruptedRerunPreservesKeptOriginalNotesAndUserKeptGameFiles()
+    {
+        var archive = await AddZip("a.zip", new() { ["a.bin"] = [1, 2, 3], ["tex.dds"] = Bc1Dds(8), ["d3d11.dll"] = [9, 9, 9] });
+        var list = new ListBuilder();
+        list.Archives.AddRange([archive, GameExeArchive()]);
+        list.Directives.Add(list.Member("mods/A/a.bin", archive, "a.bin", [1, 2, 3]));
+        list.Directives.Add(UnwritableTexture("mods/A/kept.dds", archive, "tex.dds"));
+        list.Directives.Add(new FromArchive(P("Stock Game/SkyrimSE.exe"), Hash64(StubExe), StubExe.Length, new ArchiveHashPath(Hash64(StubExe), [])));
+        list.Directives.Add(list.Member("Stock Game/d3d11.dll", archive, "d3d11.dll", [9, 9, 9]));
+        list.Directives.Add(list.Inline("profiles/Default/modlist.txt", "+A\n"));
+        var modlist = await AddModlist(list.ToList(), list.Blobs);
+        var loadout = await CreateLoadout();
+
+        var (_, first) = await Install(loadout, modlist, new InstallOptions(false, new HashSet<RelativePath> { P("d3d11.dll") }));
+        SkipsOf(first).Should().ContainSingle().Which.Kind.Should().Be(SkipKind.KeptOriginal);
+        TreeOf(first).GetValueOrDefault("Stock Game", []).Keys.Should().NotContain("Game/d3d11.dll");
+
+        // Interrupt a plain rerun as it enters Resolve (before any batch commits).
+        var job = NewJob(loadout, modlist, Options);
+        var monitor = ServiceProvider.GetRequiredService<IJobMonitor>();
+        using var cancelOnResolve = job.Progress.Changes
+            .Where(snapshot => snapshot.Phase == InstallPhase.Resolve)
+            .Take(1)
+            .Subscribe(_ => monitor.CancelAll());
+        var interrupted = await Record.ExceptionAsync(async () => await monitor.Begin<InstallModlistJob, WabbajackModlistLoadoutGroup.ReadOnly>(job));
+        interrupted.Should().BeAssignableTo<OperationCanceledException>();
+
+        // A subsequent rerun must still see both the KeptOriginal note and the user-kept game file.
+        var (_, resumed) = await Resume(loadout, modlist);
+
+        SkipsOf(resumed).Should().ContainSingle().Which.Kind.Should().Be(SkipKind.KeptOriginal);
+        TreeOf(resumed).GetValueOrDefault("Stock Game", []).Keys.Should().NotContain("Game/d3d11.dll", "an interrupted rerun must not lose the user's kept game-root file choice");
     }
 }

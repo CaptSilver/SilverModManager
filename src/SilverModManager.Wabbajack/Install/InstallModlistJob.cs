@@ -221,6 +221,9 @@ public sealed partial class InstallModlistJob : IJobDefinitionWithStart<InstallM
     /// <summary>The destinations of every skip note an earlier run left; read before the resume deletes them.</summary>
     private readonly HashSet<string> _earlierSkips = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Skip rows from earlier runs of a plain rerun, kept intact until <see cref="Order"/> commits so an interrupted rerun does not lose them.</summary>
+    private readonly HashSet<EntityId> _priorSkipIds = [];
+
     /// <summary>Whether the group this run continues had finished installing, so a file it holds neither a row nor a note for was left alone on purpose.</summary>
     private bool _groupWasInstalled;
 

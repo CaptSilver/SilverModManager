@@ -1,11 +1,39 @@
 using FluentAssertions;
+using SilverModManager.Sdk.Hashes;
 using SilverModManager.Wabbajack.Acquire;
 using SilverModManager.Wabbajack.Cli;
+using SilverModManager.Wabbajack.Format;
 
 namespace SilverModManager.Wabbajack.Tests.Acquire;
 
 public class BatchStatusTextTests
 {
+    private static ArchivePlanRow Row(ArchiveState state, string name)
+        => new(new ArchiveEntry(FileIdentity.XxHash64(NexusMods.Hashing.xxHash3.Hash.From((ulong)name.GetHashCode())), 100, name, "", new HttpState(new Uri("https://example.test/" + name), [])), state, null, null, null);
+
+    [Fact]
+    public void PlanCountsCountsSignInUnderBrowser()
+    {
+        var onlySignIn = new ArchivePlan([Row(ArchiveState.SignIn, "forum.7z")]);
+
+        var counts = PlanCounts.Of(onlySignIn);
+
+        counts.Should().Be(new PlanCounts(Have: 0, Automatic: 0, Browser: 1, Manual: 0));
+        counts.Total.Should().Be(1);
+        BatchStatusText.Describe(new AcquireStatus(null, false, 0, 0, 0, TimeSpan.Zero, [], counts), "List")
+            .Should().Contain("Waiting on the browser: 1");
+    }
+
+    [Fact]
+    public void ArchiveStatePredicatesGroupUserActionStatesConsistently()
+    {
+        var all = Enum.GetValues<ArchiveState>();
+
+        all.Where(s => s.WaitsForUser()).Should().BeEquivalentTo([ArchiveState.Browser, ArchiveState.SignIn, ArchiveState.Manual]);
+        all.Where(s => s.SendsToPage()).Should().BeEquivalentTo([ArchiveState.Browser, ArchiveState.SignIn, ArchiveState.Manual, ArchiveState.Unsupported]);
+        all.Where(s => s.NeedsUser()).Should().BeEquivalentTo([ArchiveState.Browser, ArchiveState.SignIn, ArchiveState.Manual, ArchiveState.Unsupported, ArchiveState.GameFileVersion]);
+    }
+
     [Fact]
     public void AFinishedBatchSaysItIsNotRunningAndShowsNoWaitingLinesWithoutAPlan()
     {

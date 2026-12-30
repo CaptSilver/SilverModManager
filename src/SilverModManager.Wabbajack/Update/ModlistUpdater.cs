@@ -189,7 +189,7 @@ public class ModlistUpdater(IServiceProvider provider)
     /// browser, a site sign-in or the user's hands.
     /// </summary>
     public static IReadOnlyList<ArchivePlanRow> NeedingHands(IEnumerable<ArchivePlanRow> downloads)
-        => [.. downloads.Where(row => row.State is ArchiveState.Browser or ArchiveState.SignIn or ArchiveState.Manual or ArchiveState.Unsupported or ArchiveState.GameFileVersion)];
+        => [.. downloads.Where(row => row.State.NeedsUser())];
 
     /// <summary>The refusal text for an update run without the window when <paramref name="byHand"/> could not be fetched.</summary>
     public static string HeadlessRefusal(IReadOnlyList<ArchivePlanRow> byHand)

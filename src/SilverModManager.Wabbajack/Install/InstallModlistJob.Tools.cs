@@ -61,7 +61,10 @@ public sealed partial class InstallModlistJob
 
         var skips = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in WabbajackSkippedFile.FindByGroup(Connection.Db, modlistGroup))
+        {
+            if (_priorSkipIds.Contains(row.Id)) continue;
             skips[row.To] = row.Reason;
+        }
         var skipped = skips.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var switchedOff = await GroupsSwitchedOffByProfile(check, cancellationToken);
         var found = ModlistTools.Find(iniText, extras.Root, gameRoot, primary.FileName.ToString(), relative => AppliedPath(check, relative, skipped, switchedOff),

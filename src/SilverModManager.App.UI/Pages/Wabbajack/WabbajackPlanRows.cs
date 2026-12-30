@@ -43,8 +43,7 @@ internal static class WabbajackPlanRows
     private static ModInstallState StateOf(ArchiveState archive) => archive switch
     {
         ArchiveState.Have or ArchiveState.GameFile or ArchiveState.NotNeeded => ModInstallState.Waiting,
-        ArchiveState.Unsupported or ArchiveState.GameFileVersion => ModInstallState.NeedsUser,
-        _ when archive.WaitsForUser() => ModInstallState.NeedsUser,
+        _ when archive.NeedsUser() => ModInstallState.NeedsUser,
         _ => ModInstallState.Downloading,
     };
 }
