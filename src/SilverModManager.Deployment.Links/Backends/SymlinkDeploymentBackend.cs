@@ -1,9 +1,7 @@
-using System.Globalization;
 using Microsoft.Extensions.Logging;
 using SilverModManager.Abstractions.Loadouts.Deployment;
 using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
 using SilverModManager.Deployment.Links.Probe;
-using NexusMods.Hashing.xxHash3;
 using SilverModManager.Sdk.Hashes;
 using NexusMods.Paths;
 using SilverModManager.Sdk.Games;
@@ -58,10 +56,14 @@ public sealed class SymlinkDeploymentBackend(CopyDeploymentBackend copy, ILooseS
     /// <inheritdoc />
     protected override bool HasLinkIdentity(AbsolutePath deployed, AbsolutePath storeFile)
     {
-        return LibcStat.TryLStat(deployed.ToString(), out var stat) == 0
-               && (stat.Mode & LibcStat.TypeMask) == LibcStat.Symlink
-               && LibcLinks.TryReadLink(deployed.ToString(), out var target) == 0
-               && target == storeFile.ToString();
+        // Compare resolved (Device, Inode) rather than the raw link text: after MergeInstallation, a pre-merge
+        // symlink still spells the old installation's alias directory, which resolves to the same staged inode.
+        return LibcStat.TryLStat(deployed.ToString(), out var link) == 0
+               && (link.Mode & LibcStat.TypeMask) == LibcStat.Symlink
+               && LibcStat.TryStat(storeFile.ToString(), out var staged) == 0
+               && LibcStat.TryStat(deployed.ToString(), out var target) == 0
+               && staged.Device == target.Device
+               && staged.Inode == target.Inode;
     }
 
     /// <inheritdoc />
@@ -84,15 +86,10 @@ public sealed class SymlinkDeploymentBackend(CopyDeploymentBackend copy, ILooseS
     protected override bool TryFindLinkedStoreHash(GameInstallMetadataId installation, AbsolutePath deployed, Func<IReadOnlyDictionary<(ulong Device, ulong Inode), FileIdentity>> storeInodes, out FileIdentity identity)
     {
         identity = default;
-        if (LibcStat.TryLStat(deployed.ToString(), out var stat) != 0 || (stat.Mode & LibcStat.TypeMask) != LibcStat.Symlink) return false;
-        if (LibcLinks.TryReadLink(deployed.ToString(), out var target) != 0) return false;
-
-        // Staged files are named by the 16 hex digits of their hash; anything else is not a link into the store.
-        var name = Path.GetFileName(target);
-        if (name.Length != 16 || !ulong.TryParse(name, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value)) return false;
-
-        identity = FileIdentity.XxHash3(Hash.From(value));
-        return Store.PathFor(installation, identity).ToString() == target;
+        return LibcStat.TryLStat(deployed.ToString(), out var link) == 0
+               && (link.Mode & LibcStat.TypeMask) == LibcStat.Symlink
+               && LibcStat.TryStat(deployed.ToString(), out var target) == 0
+               && storeInodes().TryGetValue((target.Device, target.Inode), out identity);
     }
 
     /// <inheritdoc />

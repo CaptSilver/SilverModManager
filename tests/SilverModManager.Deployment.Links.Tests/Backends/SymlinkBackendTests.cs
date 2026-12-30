@@ -3,7 +3,11 @@ using SilverModManager.Sdk.Loadouts;
 using FluentAssertions;
 using SilverModManager.Abstractions.Loadouts;
 using SilverModManager.Abstractions.Loadouts.Deployment;
+using SilverModManager.Abstractions.Loadouts.Synchronizers;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Deployment;
+using SilverModManager.Abstractions.Loadouts.Synchronizers.Rules;
 using SilverModManager.Deployment.Links.Backends;
+using SilverModManager.Sdk.Games;
 using SilverModManager.Sdk.Native;
 using SilverModManager.Deployment.Links.Tests.Fixtures;
 using NexusMods.Hashing.xxHash3;
@@ -29,6 +33,34 @@ public abstract class SymlinkBackendTestsBase<TTest>(ITestOutputHelper helper, P
         var (group, hashes) = await AddMod(loadout, "Mod", files);
         loadout = await Synchronizer.Synchronize(loadout);
         return (loadout, group, hashes);
+    }
+
+    protected async Task<(Loadout.ReadOnly Loadout, EntityId Group, Dictionary<string, FileIdentity> Hashes, GameInstallMetadataId MergedFrom)> DeployBeforeMerge(params (string Path, string Content)[] files)
+    {
+        var loadout = await NewLoadout();
+        var (group, hashes) = await AddMod(loadout, "Mod", files);
+        var from = GameInstallMetadataId.From(EntityId.From(MetadataId.Value.Value + 1));
+
+        // Deploy under a second installation id so the deployed symlink spells <store>/<from>/..., then merge
+        // that installation into the canonical MetadataId (leaving the pre-merge symlink spelling on disk).
+        var tree = await BuildTree(loadout);
+        using (var tx = Connection.BeginTransaction())
+        {
+            var context = new DeploymentContext
+            {
+                Synchronizer = (ALoadoutSynchronizer)Synchronizer,
+                Installation = GameInstallation,
+                MetadataId = from,
+                SyncTree = tree,
+                Loadout = loadout,
+                Transaction = tx,
+            };
+            await Symlink.Extract(context, tree);
+        }
+
+        Store.MergeInstallation(from, MetadataId);
+        loadout = await Synchronizer.Synchronize(loadout);
+        return (loadout, group, hashes, from);
     }
 
     [Fact]
@@ -66,6 +98,50 @@ public abstract class SymlinkBackendTestsBase<TTest>(ITestOutputHelper helper, P
         var restored = await Store.Ensure(MetadataId, hash);
         FileIdentity.XxHash3(await restored.XxHash3Async()).Should().Be(hash);
     }
+
+    [Fact]
+    public async Task Ingest_AfterMergeInstallation_WriteThroughPreMergeSymlinkRepairsTheStore()
+    {
+        var (loadout, _, hashes, from) = await DeployBeforeMerge(("a/x.txt", Original));
+        var hash = hashes["a/x.txt"];
+        var path = OnDisk("a/x.txt");
+
+        LibcLinks.TryReadLink(path.ToString(), out var target).Should().Be(0);
+        target.Should().Be(Store.PathFor(from, hash).ToString(), "the pre-merge symlink still spells the merged-from installation id");
+        target.Should().NotBe(Store.PathFor(MetadataId, hash).ToString());
+
+        await File.WriteAllTextAsync(path.ToString(), Edited);
+        File.ReadAllText(Store.PathFor(MetadataId, hash).ToString()).Should().Be(Edited, "writing through the pre-merge symlink damages the merged store file");
+
+        await Synchronizer.Synchronize(loadout);
+
+        IsSymlink(path).Should().BeFalse("the written file replaces the pre-merge symlink");
+        File.ReadAllText(path.ToString()).Should().Be(Edited);
+        Store.Contains(MetadataId, hash).Should().BeFalse("the damaged staged file was repaired out of the store");
+        var restored = await Store.Ensure(MetadataId, hash);
+        FileIdentity.XxHash3(await restored.XxHash3Async()).Should().Be(hash);
+    }
+
+    [Fact]
+    public async Task Reset_AfterMergeInstallation_WriteThroughPreMergeSymlinkReleasesTheStore()
+    {
+        var (_, _, hashes, from) = await DeployBeforeMerge(("a/x.txt", Original));
+        var hash = hashes["a/x.txt"];
+        var path = OnDisk("a/x.txt");
+
+        LibcLinks.TryReadLink(path.ToString(), out var target).Should().Be(0);
+        target.Should().Be(Store.PathFor(from, hash).ToString());
+
+        await File.WriteAllTextAsync(path.ToString(), Edited);
+        File.ReadAllText(Store.PathFor(MetadataId, hash).ToString()).Should().Be(Edited);
+
+        await Synchronizer.ResetToOriginalGameState(GameInstallation, GameInstallation.LocatorResult.LocatorIds.Distinct().ToArray());
+
+        path.FileExists.Should().BeFalse();
+        Store.Contains(MetadataId, hash).Should().BeFalse("reset must recognize the pre-merge symlink via store inodes and release the damaged store file");
+        var restored = await Store.Ensure(MetadataId, hash);
+        FileIdentity.XxHash3(await restored.XxHash3Async()).Should().Be(hash);
+    }
 }
 
 public class SymlinkBackendTests(ITestOutputHelper helper) : SymlinkBackendTestsBase<SymlinkBackendTests>(helper, Placement.TempDirectory)
@@ -92,6 +168,79 @@ public class SymlinkBackendTests(ITestOutputHelper helper) : SymlinkBackendTests
         IsSymlink(OnDisk("b/x.txt")).Should().BeTrue("the first path keeps the link");
         IsSymlink(OnDisk("a/x.txt")).Should().BeFalse();
         File.ReadAllText(OnDisk("a/x.txt").ToString()).Should().Be(Original);
+    }
+
+    [Fact]
+    public async Task Extract_AfterMergeInstallation_SecondPathWithSameHashGetsPrivateCopy()
+    {
+        var (loadout, _, hashes, from) = await DeployBeforeMerge(("b/x.txt", Original));
+        var hash = hashes["b/x.txt"];
+
+        LibcLinks.TryReadLink(OnDisk("b/x.txt").ToString(), out var target).Should().Be(0);
+        target.Should().Be(Store.PathFor(from, hash).ToString());
+        target.Should().NotBe(Store.PathFor(MetadataId, hash).ToString());
+
+        await AddMod(loadout, "Second mod", ("a/x.txt", Original));
+        await Synchronizer.Synchronize(loadout);
+
+        IsSymlink(OnDisk("b/x.txt")).Should().BeTrue("the pre-merge symlink stays in place");
+        IsSymlink(OnDisk("a/x.txt")).Should().BeFalse("the pre-merge symlink already holds the store file, so the second path gets a private copy");
+        File.ReadAllText(OnDisk("a/x.txt").ToString()).Should().Be(Original);
+    }
+
+    [Fact]
+    public async Task Delete_AfterMergeInstallation_WriteThroughPreMergeSymlinkReleasesTheStore()
+    {
+        var (loadout, _, hashes, from) = await DeployBeforeMerge(("a/x.txt", Original));
+        var hash = hashes["a/x.txt"];
+        var path = OnDisk("a/x.txt");
+
+        LibcLinks.TryReadLink(path.ToString(), out var target).Should().Be(0);
+        target.Should().Be(Store.PathFor(from, hash).ToString());
+
+        await File.WriteAllTextAsync(path.ToString(), Edited);
+        var tree = await BuildTree(loadout);
+        var gamePath = GamePathOf("a/x.txt");
+        tree[gamePath] = tree[gamePath] with { Actions = Actions.DeleteFromDisk };
+
+        using var tx = Connection.BeginTransaction();
+        Symlink.Delete(ContextFor(tree, tx, loadout), tree);
+
+        path.FileExists.Should().BeFalse();
+        Store.Contains(MetadataId, hash).Should().BeFalse("Delete must release the store file damaged through the pre-merge symlink");
+        var restored = await Store.Ensure(MetadataId, hash);
+        FileIdentity.XxHash3(await restored.XxHash3Async()).Should().Be(hash);
+    }
+
+    [Fact]
+    public async Task Ingest_WithDanglingSymlinkOrNonSymlinkHardlink_DoesNotTreatEitherAsAStoreSymlink()
+    {
+        var (loadout, _, hashes) = await Deploy(("a/dangling.txt", Original), ("b/hardlink.txt", "second mod file"));
+        var danglingHash = hashes["a/dangling.txt"];
+        var hardlinkHash = hashes["b/hardlink.txt"];
+        var danglingPath = OnDisk("a/dangling.txt");
+        var hardlinkPath = OnDisk("b/hardlink.txt");
+
+        // Build a tree with IngestFromDisk where Disk != Previous, so Ingest probes both HasLinkIdentity and TryFindLinkedStoreHash.
+        await File.WriteAllTextAsync(danglingPath.ToString(), Edited);
+        await File.WriteAllTextAsync(hardlinkPath.ToString(), Edited);
+        var tree = await BuildTree(loadout);
+
+        // Replace a/dangling.txt with a dangling symlink, and b/hardlink.txt with a non-symlink hardlink to the store file.
+        danglingPath.Delete();
+        LibcLinks.TrySymlink(Store.Root.Combine("nonexistent-target").ToString(), danglingPath.ToString()).Should().Be(0);
+
+        hardlinkPath.Delete();
+        LibcLinks.TryLink(Store.PathFor(MetadataId, hardlinkHash).ToString(), hardlinkPath.ToString()).Should().Be(0);
+
+        using var tx = Connection.BeginTransaction();
+        var act = () => Symlink.Ingest(ContextFor(tree, tx, loadout), tree);
+
+        act.Should().NotThrow();
+        IsSymlink(danglingPath).Should().BeTrue("a dangling symlink is not a live store link and is left untouched");
+        Store.Contains(MetadataId, danglingHash).Should().BeTrue("a dangling symlink must not release or repair the store file");
+        IsSymlink(hardlinkPath).Should().BeFalse();
+        Store.Contains(MetadataId, hardlinkHash).Should().BeTrue("a non-symlink sharing the store inode is not matched by the symlink backend");
     }
 
     [Fact]
