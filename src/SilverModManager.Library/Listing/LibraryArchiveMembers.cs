@@ -72,9 +72,11 @@ public sealed class LibraryArchiveMembers(IConnection connection, IFileStore fil
         return Ordered(rows);
     }
 
-    /// <summary>The members whose content has this xxHash3, in any archive.</summary>
-    public async ValueTask<IReadOnlyList<LibraryArchiveMember>> FindByHash(Hash hash)
+    /// <summary>The members whose content matches <paramref name="identity"/>, in any archive.</summary>
+    public async ValueTask<IReadOnlyList<LibraryArchiveMember>> FindByIdentity(FileIdentity identity)
     {
+        if (!identity.TryXxHash3(out var hash)) return [];
+
         var rows = new List<LibraryArchiveMember>();
         var sources = new Dictionary<EntityId, ArchiveSource>();
         foreach (var file in LibraryFile.FindByHash(connection.Db, hash))
@@ -127,7 +129,7 @@ public sealed class LibraryArchiveMembers(IConnection connection, IFileStore fil
             if (digits.Length is 0 or > 16 || !ulong.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value))
                 throw new ArchiveMemberException($"'{hash}' is not a content hash. Use the 16 hex digits `library members` prints in its hash column.");
 
-            var byHash = await FindByHash(NexusMods.Hashing.xxHash3.Hash.From(value));
+            var byHash = await FindByIdentity(FileIdentity.XxHash3(NexusMods.Hashing.xxHash3.Hash.From(value)));
             if (byHash.Count == 0)
                 throw new ArchiveMemberException($"The library has no archive member with the content hash {value:x16}.");
             // Equal hashes are equal bytes, and the store is keyed by hash, so any row is as good as another.

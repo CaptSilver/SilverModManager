@@ -55,7 +55,7 @@ public class GarbageCollectionFailureTests(IServiceProvider serviceProvider, ISe
             new HashSet<DeploymentBackendId>(),
             storeFor: null,
             mountingBackends: null,
-            repackArchive: null,
+            beforeRepack: null,
             deleteArchive: path =>
             {
                 if (!ourArchives.Contains(path))
@@ -130,17 +130,14 @@ public class GarbageCollectionFailureTests(IServiceProvider serviceProvider, ISe
             new HashSet<DeploymentBackendId>(),
             storeFor: null,
             mountingBackends: null,
-            repackArchive: (progress, toArchive, toRemove, archive) =>
+            beforeRepack: archivePath =>
             {
-                if (ourArchives.Contains(archive.FilePath))
+                if (ourArchives.Contains(archivePath))
                 {
                     repackCount++;
                     if (repackCount == 2)
                         throw new IOException("Simulated failure repacking second archive");
                 }
-
-                NxRepacker.RepackArchive(progress, toArchive, toRemove, archive, false, out var newArchivePath);
-                return newArchivePath;
             },
             deleteArchive: null);
 

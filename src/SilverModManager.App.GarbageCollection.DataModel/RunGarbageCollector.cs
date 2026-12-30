@@ -20,12 +20,6 @@ public static class RunGarbageCollector
 {
     private static readonly AsyncFriendlyReaderWriterLock _gcLock = new();
 
-    internal delegate AbsolutePath RepackArchiveDelegate(
-        IProgress<double> progress,
-        List<Hash> toArchive,
-        List<Hash> toRemove,
-        ArchiveReference<NxParsedHeaderState> archive);
-
     /// <summary/>
     /// <param name="logger"></param>
     /// <param name="archiveLocations">The archive locations, usually obtained from 'DataModelSettings'.</param>
@@ -47,7 +41,7 @@ public static class RunGarbageCollector
         StagingStoreLookup? storeFor = null,
         IReadOnlyDictionary<DeploymentBackendId, IMountingDeploymentBackend>? mountingBackends = null)
         => Do(logger, archiveLocations, store, connection, stagingStore, plans, stagingBackends, storeFor, mountingBackends,
-            repackArchive: null, deleteArchive: null);
+            beforeRepack: null, deleteArchive: null);
 
     internal static void Do(
         ILogger logger,
@@ -59,13 +53,12 @@ public static class RunGarbageCollector
         IReadOnlySet<DeploymentBackendId> stagingBackends,
         StagingStoreLookup? storeFor,
         IReadOnlyDictionary<DeploymentBackendId, IMountingDeploymentBackend>? mountingBackends,
-        RepackArchiveDelegate? repackArchive,
+        Action<AbsolutePath>? beforeRepack,
         Action<AbsolutePath>? deleteArchive)
     {
         // See 'SAFETY' comment below for explanation of 'gcLock'
         using var gcLock = _gcLock.WriteLock();
         var toUpdateInDataStore = new List<ToUpdateInDataStoreEntry>();
-        var repack = repackArchive ?? DefaultRepack;
         var delete = deleteArchive ?? DeleteArchive;
 
         logger.LogInformation("Running garbage collector");
@@ -88,7 +81,8 @@ public static class RunGarbageCollector
                 gc.CollectGarbage(new Progress<double>(), (progress, toArchive, toRemove, archive) =>
                 {
                     logger.LogInformation("Repacking archive {From} files to {To}", toRemove.Count, toArchive.Count);
-                    var newArchivePath = repack(progress, toArchive, toRemove, archive);
+                    beforeRepack?.Invoke(archive.FilePath);
+                    NxRepacker.RepackArchive(progress, toArchive, toRemove, archive, false, out var newArchivePath);
                     toUpdateInDataStore.Add(new ToUpdateInDataStoreEntry(toRemove, archive.FilePath, newArchivePath));
                 });
 
@@ -117,16 +111,6 @@ public static class RunGarbageCollector
         var swept = stagingStore.Sweep(() => StagingReferenceMarker.LiveHashes(connection.Db, plans, stagingBackends, storeFor, mountingBackends));
         if (swept > 0)
             logger.LogInformation("Removed {Count} unused files from the loose staging store", swept);
-    }
-
-    private static AbsolutePath DefaultRepack(
-        IProgress<double> progress,
-        List<Hash> toArchive,
-        List<Hash> toRemove,
-        ArchiveReference<NxParsedHeaderState> archive)
-    {
-        NxRepacker.RepackArchive(progress, toArchive, toRemove, archive, false, out var newArchivePath);
-        return newArchivePath;
     }
 
     private static void DeleteArchive(AbsolutePath path) => path.Delete();

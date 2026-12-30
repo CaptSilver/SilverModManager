@@ -268,7 +268,7 @@ public class LibraryArchiveMemberVerbTests(IServiceProvider provider) : IDisposa
         using var destination = new MemoryStream();
 
         var extractor = provider.GetRequiredService<LibraryArchiveMembers>();
-        var found = (await extractor.FindByHash(member.Hash)).First();
+        var found = (await extractor.FindByIdentity(FileIdentity.XxHash3(member.Hash))).First();
         await extractor.CopyTo(found, destination, CancellationToken.None);
 
         destination.ToArray().Should().Equal(member.Bytes);
